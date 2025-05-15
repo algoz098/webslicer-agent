@@ -1,0 +1,498 @@
+import { BambuPrinter } from "bambu-js";
+import express from 'express'
+import http from 'http'
+import WebSocket from 'ws'
+import axios from 'axios'
+
+let printers = null;
+const host = process.env.HOST || 'http://localhost:3030'
+const user = process.env.USER || 'system@arcode.online'
+const password = process.env.PASSWORD || '@83421!artur'
+let remoteToken = ''
+let updating = false
+
+async function updateRemotePrinters() {
+	if (updating) return
+	console.log('> Updating remote printers')
+	updating = true
+	let promises = []
+	for (const printer of printers) {
+		promises.push(
+			remoteApi('PATCH', `printers/${printer._id}`, null, {state: printer.state, meta: printer.meta}).catch(error => {
+				console.log('--- error updating state of printer ----')
+				console.log('>>>> ', printer.name)
+				console.error(error)
+				console.log('---- ')
+			})
+		)
+	}
+	await Promise.all(promises)
+
+	updating = false
+}
+
+
+async function connectToBambuPrinter(printer) {
+	const connection = new BambuPrinter(printer.host, printer.serial, printer.accessCode);
+    connection.on('update', (e) => {
+		printer.state = e
+
+		if (!printer.meta) printer.meta = {}
+		
+
+		if (e?.controller?.printStage) {
+		  printer.meta.status = e?.controller?.printStage === 'PRINTING' ? 'printing' : 'idle';
+		}
+
+		if (e?.controller?.printName) {
+		  printer.meta.filename = e?.controller?.printName;
+		}
+	})
+	connection.on('error', (error) => {
+		console.error(`Error Bambu printer at ${printer.host}:`, error);
+	})
+	await connection.connect();
+	console.log(`Connected to Bambu printer at ${printer.host}`);
+	printer.connection = connection;
+
+}
+
+async function connectToCrealityPrinter(printer) {
+	return new Promise(async (resolve, reject) => {
+		const url = `http://${printer.host}:7125/access/oneshot_token`
+		const token = await axios.get(url).then(e => e.data.result)
+
+	    const { data } = await axios.get(
+			`http://${printer.host}:7125/printer/objects/query?print_stats`,
+			{ params: { token } }
+		  );
+
+		  printer.meta = {}
+		  printer.meta.status = data.result.status.print_stats.state=== 'printing' ? 'printing' : 'idle'
+		  printer.meta.filename = data.result.status.print_stats.filename
+		  printer.meta.totalDuration = data.result.status.print_stats.total_duration
+		  printer.meta.printDuration = data.result.status.print_stats.print_duration
+		  printer.meta.filamentUsed = data.result.status.print_stats.filament_used
+		  printer.meta.currentLayer = data.result.status.print_stats.current_layer
+		  printer.meta.totalLayer = data.result.status.print_stats.total_layer
+
+	  const ws = new WebSocket(`ws://${printer.host}:7125/websocket?token=${token}`);
+	  
+	  ws.on('open', () => {
+		console.log(`Connected to Creality printer at ${printer.host}`);
+		
+		ws.send(JSON.stringify({
+		  "method":"printer.objects.subscribe",
+		  "jsonrpc":"2.0",
+		  "params":{
+			"objects":{
+				"webhooks":null,
+				"configfile":null,
+				"mcu":null,
+				"mcu nozzle_mcu":null,
+				"mcu leveling_mcu":null,
+				"mcu rpi":null,
+				"virtual_pins":null,
+				"gcode_macro xyz_ready":null,
+				"gcode_macro _IF_HOME_Z":null,
+				"gcode_macro _IF_MOVE_XY":null,
+				"gcode_macro _HOME_X":null,
+				"gcode_macro _HOME_Y":null,
+				"gcode_macro _HOME_Z":null,
+				"gcode_macro PRINTER_PARAM":null,
+				"gcode_macro AUTOTUNE_SHAPERS":null,
+				"gcode_macro LOAD_MATERIAL_CLOSE_FAN2":null,
+				"gcode_macro LOAD_MATERIAL_RESTORE_FAN2":null,
+				"gcode_macro SET_E_MIN_CURRENT":null,
+				"gcode_macro RESTORE_E_CURRENT":null,
+				"gcode_macro LOAD_MATERIAL":null,
+				"gcode_macro QUIT_MATERIAL":null,
+				"gcode_macro Qmode":null,
+				"gcode_macro Qmode_exit":null,
+				"gcode_macro M204":null,
+				"gcode_macro M205":null,
+				"gcode_macro M107":null,
+				"gcode_macro M900":null,
+				"gcode_macro WAIT_TEMP_START":null,
+				"gcode_macro WAIT_TEMP_END":null,
+				"gcode_macro PRINT_CALIBRATION":null,
+				"gcode_macro FIRST_FLOOR_PAUSE_POSITION":null,
+				"gcode_macro ACCURATE_G28":null,
+				"gcode_macro PRINT_PREPARED":null,
+				"gcode_macro PRINT_PREPARE_CLEAR":null,
+				"gcode_macro END_PRINT_POINT_WITHOUT_LIFTING":null,
+				"gcode_macro END_PRINT_POINT":null,
+				"gcode_macro END_PRINT":null,
+				"gcode_macro FIRST_FLOOR_PAUSE":null,
+				"gcode_macro FIRST_FLOOR_RESUME":null,
+				"gcode_macro PAUSE":null,
+				"gcode_macro INPUTSHAPER":null,
+				"gcode_macro BEDPID":null,
+				"gcode_macro TUNOFFINPUTSHAPER":null,
+				"gcode_macro CANCEL_PRINT":null,
+				"gcode_macro G29":null,
+				"gcode_move":null,
+				"print_stats":null,
+				"fan_feedback":null,
+				"custom_macro":null,
+				"gcode_macro product_param":null,
+				"idle_timeout":null,
+				"filament_switch_sensor filament_sensor":null,
+				"gcode_macro _UNLOAD_FILAMENT":null,
+				"gcode_macro _LOAD_FILAMENT":null,
+				"gcode_macro _PURGE_MORE":null,
+				"gcode_macro M600":null,
+				"gcode_macro RESUME":null,
+				"screws_tilt_adjust":null,
+				"gcode_macro SCREWS_CALIBRATION":null,
+				"save_variables":null,
+				"gcode_macro SET_GCODE_OFFSET":null,
+				"gcode_macro _KLIPPER_BACKUP":null,
+				"gcode_macro _KLIPPER_RESTORE":null,
+				"gcode_macro _MOONRAKER_BACKUP":null,
+				"gcode_macro _MOONRAKER_RESTORE":null,
+				"gcode_macro KLIPPER_BACKUP_CONFIG":null,
+				"gcode_macro KLIPPER_RESTORE_CONFIG":null,
+				"gcode_macro MOONRAKER_BACKUP_DATABASE":null,
+				"gcode_macro MOONRAKER_RESTORE_DATABASE":null,
+				"gcode_macro RELOAD_CAMERA":null,
+				"gcode_macro BED_LEVELING":null,
+				"gcode_macro PID_BED":null,
+				"gcode_macro PID_HOTEND":null,
+				"gcode_macro WARMUP":null,
+				"calibrate_shaper_config":null,
+				"gcode_macro INPUT_SHAPER_CALIBRATION":null,
+				"gcode_macro TEST_RESONANCES_GRAPHS":null,
+				"gcode_macro BELTS_SHAPER_CALIBRATION":null,
+				"gcode_macro EXCITATE_AXIS_AT_FREQ":null,
+				"heaters":null,
+				"temperature_fan chamber_fan":null,
+				"temperature_fan soc_fan":null,
+				"gcode_macro M141":null,
+				"gcode_macro M191":null,
+				"gcode_macro M106":null,
+				"gcode_macro BEEP":null,
+				"output_pin ADAPTIVE_BED_MESH":null,
+				"output_pin FULL_BED_MESH":null,
+				"output_pin ADAPTIVE_PURGE_LINE":null,
+				"gcode_macro _ADAPTIVE_BED_MESH_ON":null,
+				"gcode_macro _FULL_BED_MESH_ON":null,
+				"gcode_macro _BED_MESH_OFF":null,
+				"gcode_macro _ADAPTIVE_PURGE_LINE_ON":null,
+				"gcode_macro _ADAPTIVE_PURGE_LINE_OFF":null,
+				"gcode_macro KAMP_BED_MESH_SETTINGS":null,
+				"gcode_macro KAMP_PURGE_LINE_SETTINGS":null,
+				"gcode_macro START_PRINT":null,
+				"gcode_macro BED_MESH_CALIBRATE":null,
+				"gcode_macro _LINE_PURGE":null,
+				"gcode_macro _SMART_PARK":null,
+				"gcode_macro DEFINE_OBJECT":null,
+				"gcode_macro START_CURRENT_OBJECT":null,
+				"gcode_macro END_CURRENT_OBJECT":null,
+				"gcode_macro LIST_OBJECTS":null,
+				"gcode_macro LIST_EXCLUDED_OBJECTS":null,
+				"gcode_macro REMOVE_ALL_EXCLUDED":null,
+				"gcode_macro _KAMP_Settings":null,
+				"virtual_sdcard":null,
+				"temperature_sensor mcu_temp":null,
+				"temperature_sensor chamber_temp":null,
+				"tmc2209 stepper_x":null,
+				"tmc2209 stepper_y":null,
+				"tmc2209 stepper_z":null,
+				"tmc2209 extruder":null,
+				"heater_bed":null,
+				"pause_resume":null,
+				"filament_switch_sensor filament_sensor_2":null,
+				"heater_fan hotend_fan":null,
+				"output_pin fan0":null,
+				"output_pin fan1":null,
+				"output_pin fan2":null,
+				"output_pin LED":null,
+				"output_pin power":null,
+				"probe":null,
+				"bed_mesh":null,
+				"display_status":null,
+				"exclude_object":null,
+				"motion_report":null,
+				"query_endstops":null,
+				"system_stats":null,
+				"manual_probe":null,
+				"toolhead":null,
+				"extruder":null
+			}
+			}
+		}));
+		
+		printer.ws = ws;
+		printer.state = {};
+		resolve(printer);
+	  });
+	  
+	  ws.on('message', (data) => {
+		try {
+		  const message = JSON.parse(data);
+		  if (message.method === 'notify_status_update') {
+			printer.state = message.params[0]
+		  }
+
+		  const printStats = message.params?.[0]?.print_stats;
+
+		  if (printStats?.state) {
+			printer.meta.status = printStats?.state === 'printing' ? 'printing' : 'idle';
+		  }
+
+		  if (printStats?.filename) {
+			printer.meta.filename = printStats?.filename;
+		  }
+		  if (printStats?.total_duration !== undefined) {
+			printer.meta.totalDuration = printStats?.total_duration;
+		  }
+		  if (printStats?.print_duration !== undefined) {
+			printer.meta.printDuration = printStats?.print_duration;
+		  }
+		  if (printStats?.filament_used !== undefined) {
+			printer.meta.filamentUsed = printStats?.filament_used;
+		  }
+		  if (printStats?.current_layer !== undefined) {
+			printer.meta.currentLayer = printStats?.current_layer;
+		  }
+		  if (printStats?.total_layer !== undefined) {
+			printer.meta.totalLayer = printStats?.total_layer;
+		  }
+
+		} catch (error) {
+		  console.error('Error parsing message:', error);
+		}
+	  });
+	  
+	  ws.on('error', (error) => {
+		console.error(`WebSocket error for ${printer.name}:`, error);
+		reject(error);
+	  });
+	  
+	  ws.on('close', () => {
+		console.log(`Disconnected from ${printer.name}`);
+		// Reconectar após um tempo
+		setTimeout(() => connectToCrealityPrinter(printer), 5000);
+	  });
+	});
+}
+
+async function requestToken() {
+	try {
+		const {data} = await remoteApi('GET', 'settings', {$limit:1, name: 'remotePrinterSystemToken', type: 'system'})
+		if (!data[0].value) throw new Error('Not possible to get token')
+		return data[0].value
+	} catch (error) {
+		console.log('--- ERRO ----')
+		console.log('Erro ao buscar token')
+		console.error(error)
+		console.log('---')
+	}
+}
+
+async function requestPort() {
+	try {
+		const {data} = await remoteApi('GET', 'settings', {$limit:1, name: 'remotePrinterSystemPort', type: 'system'})
+		if (!data[0].value) throw new Error('Not possible to get PORT')
+		return data[0].value
+	} catch (error) {
+		console.log('--- ERRO ----')
+		console.log('Erro ao buscar porta')
+		console.error(error)
+		console.log('---')
+	}
+}
+
+async function remoteApi(method, service, params, data) {
+	if (!remoteToken) {
+		const {
+			data: resAuth
+		} = await axios.post(`${host}/authentication`, {
+			strategy: 'local',
+			email: user,
+			password
+		})
+		remoteToken = resAuth.accessToken
+	}
+
+	return axios({
+		method,
+		params,
+		url: `${host}/${service}`,
+		data,
+		headers: {
+			Authorization: `Bearer ${remoteToken}`
+		}
+	}).then(e => e.data)
+}
+
+async function requestPrintersData() {
+	try {
+		const {data} = await remoteApi('GET', 'printers', {$limit: 50})
+		return data
+	} catch (error) {
+		console.log('--- ERRO ----')
+		console.log('Erro ao buscar info de impressoras')
+		console.error(error)
+		console.log('---')
+	}
+}
+
+async function requestConfiguration() {
+	return {
+		printers: await requestPrintersData(),
+		token: await requestToken(),
+		port: await requestPort()
+	}
+}
+
+async function startApi({token, port}) {
+	const app = express()
+	app.use(express.json())
+	app.use(express.urlencoded({ extended: true }))
+	
+	app.use((req, res, next) => {
+		if (req.query.token !== token) {
+			return res.status(401).send('Unauthorized')
+		}
+
+		next()
+	})
+
+	// add route called printers
+	app.get('/printers', (req, res) => {
+		res.send(printers)
+	})
+
+	app.post('/printers/execute', (req, res) => {
+		const {
+			host,
+		} = req.query
+		if (!host) return res.status(400).send('Bad request')
+		const printer = printers.find(printer => printer.host === host)
+		if (!printer) return res.status(400).send('Bad request')
+
+		const {
+			command,
+			parameters
+		} = req.body
+		if (!command) return res.status(400).send('Bad request')
+		
+		console.log(`>> sending command: ${command} to ${printer.name}`);
+		console.log('>> parameters:', parameters)
+
+		if (printer.type === 'bambu') {
+			printer.connection?.[command]?.(parameters)
+			return res.send('ok')
+		}
+
+		if (printer.type === 'k1') {
+			printer.ws?.send(JSON.stringify({
+				"method": command,
+				"params": parameters,
+				"jsonrpc": "2.0",
+				"id": Date.now()
+			}))
+			return res.send('ok')
+		}
+
+		res.send('ok')
+	})
+
+	app.get('/printers/status', (req, res) => {
+		const {
+			host
+		} = req.query
+		if (!host) return res.status(400).send('Bad request')
+		const printer = printers.find(printer => printer.host === host)
+		if (!printer) return res.status(400).send('Bad request')
+
+		const data = {
+			type: printer.type, 
+			model: printer.model, 
+			name: printer.name, 
+			host: printer.host, 
+			serial: printer.serial, 
+			accessCode: printer.accessCode, 
+			state: printer.state
+		}
+
+		delete data.ws
+		delete data.connection
+
+		res.send(data)
+	})
+
+	app.get('/printers/camera', (req, res) => {
+		const {
+			host
+		} = req.query
+		if (!host) return res.status(400).send('Bad request')
+		const printer = printers.find(printer => printer.host === host)
+		if (!printer) return res.status(400).send('Bad request')
+		if (printer.type !== 'k1') return res.status(400).send('Bad request')
+		const url = `http://${host}:8080/?action=stream`;
+		
+		// mjpeg stream proxy to the url
+		res.setHeader('Content-Type', 'multipart/x-mixed-replace; boundary=--boundarydonotcross');
+		const proxy = http.get(url, (proxyRes) => {
+			proxyRes.pipe(res);
+		});
+
+		req.on('close', () => {
+			console.log('Client disconnected');
+			proxy.destroy();
+		});
+		return;
+	})
+
+	app.listen(port, () => {
+		console.log('> API started on port:', port)
+	})
+}
+
+
+async function main() {
+	try {
+		console.log('---- STARTING ----')
+		console.log('> requesting configuration...')
+		const config = await requestConfiguration()
+		printers = config.printers
+
+		const {
+			token,
+			port
+		} = config
+
+		console.log('> configuration received')
+		console.log('> starting api')
+		await startApi({token, port})
+
+		console.log('> connecting to printers...')
+
+		for (const printer of printers) {
+			if (printer.type === 'k1') {
+				await connectToCrealityPrinter(printer)
+			}
+
+			if (printer.type === 'bambu') {
+				await connectToBambuPrinter(printer)
+			}
+		}
+
+		console.log('> starting job to update remote printers...')
+		setInterval(updateRemotePrinters, 3000)
+
+		console.log('> aplication ready.')
+	} catch (error) {
+		console.log('====')
+		console.log('====')
+		console.log('critical failure')
+		console.log(error)
+		console.log('====')
+		console.log('====')
+	}
+}
+
+main()
