@@ -3,16 +3,23 @@ import express from 'express'
 import http from 'http'
 import WebSocket from 'ws'
 import axios from 'axios'
+import fs from 'fs'
+import path from 'path'
+import os from 'os'
+import FormData from 'form-data'
 
 let printers = null;
-const host = process.env.HOST || 'http://localhost:3030'
+const host = process.env.HOST || 'https://3d-api.arcode.online'
+// const host = process.env.HOST || 'http://localhost:3030'
 const user = process.env.USER || 'system@arcode.online'
 const password = process.env.PASSWORD || '@83421!artur'
 let remoteToken = ''
 let updating = false
+let slicerUrl = null
 
 async function updateRemotePrinters() {
 	if (updating) return
+	if (!updating) return
 	console.log('> Updating remote printers')
 	updating = true
 	let promises = []
@@ -304,6 +311,20 @@ async function requestPort() {
 	}
 }
 
+async function requestSlicerIp() {
+	try {
+		const {data} = await remoteApi('GET', 'settings', {$limit:1, name: 'remotePrinterSystemSlicerUrl', type: 'system'})
+		if (!data[0].value) throw new Error('Not possible to get Slicer IP')
+		return data[0].value
+	} catch (error) {
+		console.log('--- ERRO ----')
+		console.log('Erro ao buscar Slicer IP')
+		console.error(error)
+		console.log('---')
+	}
+}
+
+
 async function remoteApi(method, service, params, data) {
 	if (!remoteToken) {
 		const {
@@ -343,7 +364,8 @@ async function requestConfiguration() {
 	return {
 		printers: await requestPrintersData(),
 		token: await requestToken(),
-		port: await requestPort()
+		port: await requestPort(),
+		slicerUrl: await requestSlicerIp()
 	}
 }
 
@@ -432,10 +454,10 @@ async function startApi({token, port}) {
 		const printer = printers.find(printer => printer.host === host)
 		if (!printer) return res.status(400).send('Bad request')
 		if (printer.type !== 'k1') return res.status(400).send('Bad request')
-		const url = `http://${host}:8080/?action=stream`;
+		const url = `http://${host}:8080/?action=snapshot&timestamp=${Date.now()}`;
 		
 		// mjpeg stream proxy to the url
-		res.setHeader('Content-Type', 'multipart/x-mixed-replace; boundary=--boundarydonotcross');
+		// res.setHeader('Content-Type', 'multipart/x-mixed-replace; boundary=--boundarydonotcross');
 		const proxy = http.get(url, (proxyRes) => {
 			proxyRes.pipe(res);
 		});
@@ -446,6 +468,120 @@ async function startApi({token, port}) {
 		});
 		return;
 	})
+
+	app.post('/slice/:mediaId', async (req, res) => {
+		const {
+			mediaId
+		} = req.params;
+
+		const {
+			printer,
+			filament
+		} = req.body || {};
+
+		if (!slicerUrl) {
+			return res.status(500).send('Slicer URL not loaded');
+		}
+		console.log(`> slicing mediaId: ${mediaId}`);
+
+		const a = await remoteApi('GET', `medias/${mediaId}`)
+
+		if (!a?.name.includes('.stl') && !a.name.includes('.3mf')) {
+			return res.status(400).send('Invalid media type');
+		}
+
+		// download the media file
+		const mediaUrl = `${host}/medias/consume/${mediaId}`
+
+		// save download to the temp folder
+		console.log('> downloading media from:', mediaUrl)
+		
+		try {
+			// Create temporary file path
+			const tempDir = os.tmpdir();
+			const tempFileName = `${mediaId}_${Date.now()}_${a.name}`;
+			const tempFilePath = path.join(tempDir, tempFileName);
+			
+
+			// Download file in chunks
+			const response = await axios({
+				method: 'GET',
+				url: mediaUrl,
+				responseType: 'stream',
+				headers: {
+					Authorization: `Bearer ${remoteToken}`
+				}
+			});
+
+			// Create write stream
+			const writer = fs.createWriteStream(tempFilePath);
+			
+			// Pipe the response to the file
+			response.data.pipe(writer);
+
+			// Wait for download to complete
+			await new Promise((resolve, reject) => {
+				writer.on('finish', resolve);
+				writer.on('error', reject);
+			});
+
+			console.log('> media downloaded to:', tempFilePath);
+			console.log('> media data:', a);
+
+			const dataSlice = JSON.stringify({
+				printer,
+				filament
+			})
+			const formSlice = new FormData();
+			formSlice.append('file', fs.createReadStream(tempFilePath));
+			formSlice.append('data', dataSlice);
+
+			console.log('> sending file to slicer:', slicerUrl)
+
+			const sliceResponse = await axios.post(`${slicerUrl}/slice`, formSlice, {
+				headers: {
+					...formSlice.getHeaders(),
+
+				}
+			});
+
+			res.json(sliceResponse.data);
+
+			// delete the downlaoded file
+			fs.unlink(tempFilePath, (err) => {
+				if (err) {
+					console.error('Error deleting temporary file:', err);
+				} else {
+					console.log('Temporary file deleted:', tempFilePath);
+				}
+			});
+
+		} catch (error) {
+			console.error('Error downloading media:', error);
+			res.status(500).send('Error downloading media file');
+		}
+	});
+
+	app.get('/slice/gcode/:name', async (req, res) => {
+		const {
+			name
+		} = req.params;
+		if (!slicerUrl) {
+			return res.status(500).send('Slicer URL not loaded');
+		}
+		console.log(`> requesting gcode for: ${name}`);
+		try {
+			const url = `${slicerUrl}/gcode/${name}`;
+			// proxy the download of the gcode file
+			const response = await axios.get(url, {
+				responseType: 'stream'
+			});
+			response.data.pipe(res);
+		} catch (error) {
+			console.error('Error requesting gcode:', error);
+			res.status(500).send('Error requesting gcode file');
+		}
+	});
 
 	app.listen(port, () => {
 		console.log('> API started on port:', port)
@@ -462,10 +598,14 @@ async function main() {
 
 		const {
 			token,
-			port
+			port,
+			slicerUrl: slicerUrlRes
 		} = config
 
-		console.log('> configuration received')
+		slicerUrl = slicerUrlRes || 'http://localhost:3000'
+
+
+		console.log('> configuration received: ', token)
 		console.log('> starting api')
 		await startApi({token, port})
 
