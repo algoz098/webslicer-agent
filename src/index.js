@@ -9,8 +9,8 @@ import os from 'os'
 import FormData from 'form-data'
 
 let printers = null;
-const host = process.env.HOST || 'https://3d-api.arcode.online'
-// const host = process.env.HOST || 'http://localhost:3030'
+// const host = process.env.HOST || 'https://3d-api.arcode.online'
+const host = process.env.HOST || 'http://localhost:3030'
 const user = process.env.USER || 'system@arcode.online'
 const password = process.env.PASSWORD || '@83421!artur'
 let remoteToken = ''
@@ -636,3 +636,13 @@ async function main() {
 }
 
 main()
+
+// catch unhandled errors
+process.on('uncaughtException', (error) => {
+	console.error('Unhandled Exception:', error);
+});
+
+process.on('unhandledRejection', (reason, promise) => {
+	console.error('Unhandled Rejection at:', promise, 'reason:', reason);
+});
+
