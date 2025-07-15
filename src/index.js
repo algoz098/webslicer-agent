@@ -455,9 +455,17 @@ async function startApi({token, port}) {
 		if (!printer) return res.status(400).send('Bad request')
 		if (printer.type !== 'k1') return res.status(400).send('Bad request')
 		const url = `http://${host}:8080/?action=snapshot&timestamp=${Date.now()}`;
-		
-		// mjpeg stream proxy to the url
-		// res.setHeader('Content-Type', 'multipart/x-mixed-replace; boundary=--boundarydonotcross');
+	
+		console.log(`> proxying camera stream for printer: ${printer.name} at ${url}`)
+		res.setHeader('Content-Type', 'image/jpeg');
+		res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+		res.setHeader('Pragma', 'no-cache');
+		res.setHeader('Expires', '0');
+		res.setHeader('Access-Control-Allow-Origin', '*');
+		res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+		res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+		res.setHeader('Access-Control-Allow-Credentials', 'true');
+		// proxy the camera stream
 		const proxy = http.get(url, (proxyRes) => {
 			proxyRes.pipe(res);
 		});
