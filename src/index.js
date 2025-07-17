@@ -43,6 +43,10 @@ async function connectToBambuPrinter(printer) {
 	const connection = new BambuPrinter(printer.host, printer.serial, printer.accessCode);
     connection.on('update', (e) => {
 		printer.state = e
+		// console.log(`> Bambu printer ${printer.name} state updated:`);
+
+		// console.log(JSON.stringify(e, null, 2));
+		// console.log('-----')
 
 		if (!printer.meta) printer.meta = {}
 		
@@ -540,6 +544,8 @@ async function startApi({token, port}) {
 				printer,
 				filament
 			})
+
+			console.log('> data slice:', dataSlice)
 			const formSlice = new FormData();
 			formSlice.append('file', fs.createReadStream(tempFilePath));
 			formSlice.append('data', dataSlice);
@@ -570,6 +576,159 @@ async function startApi({token, port}) {
 		}
 	});
 
+	app.get('/print/gcode/:mediaId/:printerHost', async (req, res) => {
+		const {
+			mediaId,
+			printerHost	
+		} = req.params;
+
+
+		console.log(`> slicing mediaId: ${mediaId}`);
+
+		const printer = printers.find(p => p.host === printerHost);
+		if (!printer) {
+			return res.status(400).send('Printer not found');
+		}
+
+		const a = await remoteApi('GET', `medias/${mediaId}`)
+		console.log(a.name)
+
+		if (!a?.name.includes('.gcode')) {
+			return res.status(400).send('Invalid media type');
+		}
+
+		// download the media file
+		const mediaUrl = `${host}/medias/consume/${mediaId}`
+
+		// save download to the temp folder
+		console.log('> downloading media from:', mediaUrl)
+		// Create temporary file path
+		const tempDir = os.tmpdir();
+		const tempFileName = `${mediaId}_${Date.now()}_${a.name}`;
+		const tempFilePath = path.join(tempDir, tempFileName);
+		
+		try {
+
+			// Download file in chunks
+			const response = await axios({
+				method: 'GET',
+				url: mediaUrl,
+				responseType: 'stream',
+				headers: {
+					Authorization: `Bearer ${remoteToken}`
+				}
+			});
+
+			// Create write stream
+			const writer = fs.createWriteStream(tempFilePath);
+			
+			// Pipe the response to the file
+			response.data.pipe(writer);
+
+			// Wait for download to complete
+			await new Promise((resolve, reject) => {
+				writer.on('finish', resolve);
+				writer.on('error', reject);
+			});
+
+			console.log('> media downloaded to:', tempFilePath);
+			console.log('> media data:', a);
+
+			// send the file to the printer
+			if (printer.type === 'k1') {
+				const fileBuffer = fs.readFileSync(tempFilePath);
+				const formData = new FormData();
+								
+				formData.append('file', fileBuffer, {
+					filename: a.name
+				});
+				
+				const url = `http://${printer.host}:7125/access/oneshot_token`
+				const token = await axios.get(url).then(e => e.data.result)
+				console.log('Enviando GCODE:' + a.name)
+				const uploadRes = await axios.post(
+					`http://${printer.host}:7125/server/files/upload`,
+					formData,
+					{
+						headers: {
+							...formData.getHeaders(),
+						},
+						params: { token }
+					}
+				);
+				console.log(`> G-code content sent to printer ${printer.name}`);
+				console.log('> Response from printer:', uploadRes.data);
+				const message = {
+					jsonrpc: "2.0",
+					method: "printer.print.start",
+					params: {
+						filename: a.name
+					},
+					id: 1
+				};
+
+				printer.ws.send(JSON.stringify(message));
+
+				fs.unlink(tempFilePath, (err) => {
+					if (err) {
+						console.error('Error deleting temporary file:', err);
+					} else {
+						console.log('Temporary file deleted:', tempFilePath);
+					}
+				});
+				return res.status(200).send({success: true, message: 'print start requested', data: uploadRes.data});
+			} else {
+				if (!tempFilePath.endsWith('.3mf')) {
+					fs.unlink(tempFilePath, (err) => {
+						if (err) {
+							console.error('Error deleting temporary file:', err);
+						} else {
+							console.log('Temporary file deleted:', tempFilePath);
+						}
+					});
+					return res.status(400).send('Invalid media type, only 3mf files are supported for printing');
+				}
+				
+				printer.connection?.manipulateFiles(async (context) => {
+					try {
+						await context.sendFile(tempFilePath, 'PROXIMO.3mf')
+
+						// Nao consegui fazer a impressao acontecer automaticamente, mas o upload acontece.
+					
+						printer.connection?.printProjectFile(
+							'PROXIMO.3mf', 
+							"plate_1.gcode",
+							`${Date.now()}`,
+							null,
+							{
+								flowCalibration: false,
+								timelaspe: false,
+								bedLeveling: true,
+							},
+						)
+						res.status(200).send({success: true, message: 'print file sent'});
+					} catch (error) {
+						console.error('Error starting print:', error);
+						res.status(500).send('Error starting print');
+					}
+
+					fs.unlink(tempFilePath, (err) => {
+						if (err) {
+							console.error('Error deleting temporary file:', err);
+						} else {
+							console.log('Temporary file deleted:', tempFilePath);
+						}
+					});
+				})
+			}
+
+		}catch (error) {
+			console.error('Error downloading media:', error);
+			return res.status(500).send('Error downloading media file');
+		}
+
+	})
+
 	app.get('/slice/gcode/:name', async (req, res) => {
 		const {
 			name
@@ -584,6 +743,20 @@ async function startApi({token, port}) {
 			const response = await axios.get(url, {
 				responseType: 'stream'
 			});
+
+			// log the request
+			console.log(`> proxying gcode request to: ${url}`);
+			console.log(response.headers);
+			res.setHeader('Content-Type', 'application/octet-stream');
+			res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+			res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+			res.setHeader('Pragma', 'no-cache');
+			res.setHeader('Expires', '0');
+			res.setHeader('Access-Control-Allow-Origin', '*');
+			res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+			res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+			res.setHeader('Access-Control-Allow-Credentials', 'true');
+
 			response.data.pipe(res);
 		} catch (error) {
 			console.error('Error requesting gcode:', error);
