@@ -7,15 +7,26 @@ import fs from 'fs'
 import path from 'path'
 import os from 'os'
 import FormData from 'form-data'
+import { captureBambuSnapshot } from './bambu-camera.js'
 
 let printers = null;
-// const host = process.env.HOST || 'https://3d-api.arcode.online'
-const host = process.env.HOST || 'http://localhost:3030'
+const host = process.env.HOST || 'https://3d-api.arcode.online'
+// const host = process.env.HOST || 'http://localhost:3030'
 const user = process.env.USER || 'system@arcode.online'
 const password = process.env.PASSWORD || '@83421!artur'
 let remoteToken = ''
 let updating = false
 let slicerUrl = null
+
+// Cache para snapshots das impressoras Bambu
+const bambuSnapshotCache = new Map();
+
+// Controle de falhas para snapshots das impressoras Bambu
+const bambuSnapshotFailures = new Map();
+
+// Configurações para controle de falhas de snapshot
+const MAX_CONSECUTIVE_FAILURES = 6;
+const COOLDOWN_PERIOD_MINUTES = 3;
 
 async function updateRemotePrinters() {
 	if (updating) return
@@ -43,10 +54,6 @@ async function connectToBambuPrinter(printer) {
 	const connection = new BambuPrinter(printer.host, printer.serial, printer.accessCode);
     connection.on('update', (e) => {
 		printer.state = e
-		// console.log(`> Bambu printer ${printer.name} state updated:`);
-
-		// console.log(JSON.stringify(e, null, 2));
-		// console.log('-----')
 
 		if (!printer.meta) printer.meta = {}
 		
@@ -59,13 +66,98 @@ async function connectToBambuPrinter(printer) {
 		  printer.meta.filename = e?.controller?.printName;
 		}
 	})
+	connection.on('disconnect', () => {
+		console.log(`Disconnected from Bambu printer at ${printer.host} with name ${printer.name}`);
+	});
 	connection.on('error', (error) => {
 		console.error(`Error Bambu printer at ${printer.host}:`, error);
 	})
 	await connection.connect();
-	console.log(`Connected to Bambu printer at ${printer.host}`);
+	console.log(`Connected to Bambu printer at ${printer.host} with name ${printer.name}`);
 	printer.connection = connection;
 
+	// Iniciar o processo de captura automática de snapshots
+	startBambuSnapshotCapture(printer);
+}
+
+async function startBambuSnapshotCapture(printer) {
+	console.log(`> Starting automatic snapshot capture for Bambu printer: ${printer.name}`);
+	
+	// Inicializar controle de falhas para esta impressora
+	if (!bambuSnapshotFailures.has(printer.host)) {
+		bambuSnapshotFailures.set(printer.host, {
+			count: 0,
+			lastFailTime: null,
+			isInCooldown: false
+		});
+	}
+	
+	const captureSnapshot = async () => {
+		const failureInfo = bambuSnapshotFailures.get(printer.host);
+		
+		// Verificar se está em período de cooldown (10 minutos)
+		if (failureInfo.isInCooldown) {
+			const timeSinceLastFail = Date.now() - failureInfo.lastFailTime;
+			const cooldownPeriod = COOLDOWN_PERIOD_MINUTES * 60 * 1000; // Converter minutos para ms
+			
+			if (timeSinceLastFail < cooldownPeriod) {
+				// Ainda em cooldown, não tentar capturar
+				return;
+			} else {
+				// Cooldown expirou, resetar contador de falhas
+				failureInfo.isInCooldown = false;
+				failureInfo.count = 0;
+				console.log(`> Cooldown expirado para ${printer.name}, retomando capturas de snapshot`);
+			}
+		}
+		
+		// Se já atingiu 3 falhas, não executar mais até o cooldown
+		if (failureInfo.count >= MAX_CONSECUTIVE_FAILURES) {
+			if (!failureInfo.isInCooldown) {
+				failureInfo.isInCooldown = true;
+				failureInfo.lastFailTime = Date.now();
+				console.log(`> ${printer.name}: ${MAX_CONSECUTIVE_FAILURES} falhas consecutivas detectadas. Pausando capturas por ${COOLDOWN_PERIOD_MINUTES} minutos.`);
+			}
+			return;
+		}
+		
+		try {
+			const imageData = await captureBambuSnapshot(printer.host, printer.accessCode);
+			bambuSnapshotCache.set(printer.host, {
+				data: imageData,
+				timestamp: Date.now(),
+				printerName: printer.name
+			});
+			
+			// Reset contador de falhas em caso de sucesso
+			failureInfo.count = 0;
+			failureInfo.isInCooldown = false;
+			
+		} catch (error) {
+			failureInfo.count++;
+			failureInfo.lastFailTime = Date.now();
+			
+			// Só mostrar log se ainda não atingiu o limite
+			if (failureInfo.count <= MAX_CONSECUTIVE_FAILURES) {
+				console.error(`Error capturing snapshot for ${printer.name} (${failureInfo.count}/${MAX_CONSECUTIVE_FAILURES}):`, error.message);
+			}
+			
+			// Após 3 falhas consecutivas, entrar em cooldown de 10 minutos
+			if (failureInfo.count >= MAX_CONSECUTIVE_FAILURES && !failureInfo.isInCooldown) {
+				failureInfo.isInCooldown = true;
+				console.log(`> ${printer.name}: ${MAX_CONSECUTIVE_FAILURES} falhas consecutivas detectadas. Pausando capturas por ${COOLDOWN_PERIOD_MINUTES} minutos.`);
+			}
+		}
+	};
+
+	// Capturar o primeiro snapshot imediatamente
+	await captureSnapshot();
+	
+	// Configurar interval para capturar snapshots a cada 1000ms
+	const intervalId = setInterval(captureSnapshot, 1000);
+	
+	// Armazenar o ID do interval no printer para poder limpar depois se necessário
+	printer.snapshotIntervalId = intervalId;
 }
 
 async function connectToCrealityPrinter(printer) {
@@ -450,17 +542,16 @@ async function startApi({token, port}) {
 		res.send(data)
 	})
 
-	app.get('/printers/camera', (req, res) => {
+	app.get('/printers/camera', async (req, res) => {
 		const {
 			host
 		} = req.query
 		if (!host) return res.status(400).send('Bad request')
 		const printer = printers.find(printer => printer.host === host)
 		if (!printer) return res.status(400).send('Bad request')
-		if (printer.type !== 'k1') return res.status(400).send('Bad request')
-		const url = `http://${host}:8080/?action=snapshot&timestamp=${Date.now()}`;
-	
-		console.log(`> proxying camera stream for printer: ${printer.name} at ${url}`)
+		
+		console.log(`> Camera request for printer: ${printer.name} (${printer.type}) at ${host}`)
+		
 		res.setHeader('Content-Type', 'image/jpeg');
 		res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
 		res.setHeader('Pragma', 'no-cache');
@@ -469,16 +560,44 @@ async function startApi({token, port}) {
 		res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
 		res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 		res.setHeader('Access-Control-Allow-Credentials', 'true');
-		// proxy the camera stream
-		const proxy = http.get(url, (proxyRes) => {
-			proxyRes.pipe(res);
-		});
 
-		req.on('close', () => {
-			console.log('Client disconnected');
-			proxy.destroy();
-		});
-		return;
+		try {
+			if (printer.type === 'k1') {
+				// K1 printer camera via HTTP
+				const url = `http://${host}:8080/?action=snapshot&timestamp=${Date.now()}`;
+				const proxy = http.get(url, (proxyRes) => {
+					proxyRes.pipe(res);
+				});
+
+				req.on('close', () => {
+					console.log('Client disconnected');
+					proxy.destroy();
+				});
+			} else if (printer.type === 'bambu') {
+				// Bambu printer camera - retornar snapshot do cache
+				const cachedSnapshot = bambuSnapshotCache.get(printer.host);
+				
+				if (!cachedSnapshot) {
+					return res.status(404).send('No snapshot available for this printer');
+				}
+				
+				const snapshotAge = Date.now() - cachedSnapshot.timestamp;
+				
+				// Adicionar header com a idade do snapshot
+				res.setHeader('X-Snapshot-Age-Ms', snapshotAge);
+				res.setHeader('X-Snapshot-Age-Seconds', Math.round(snapshotAge / 1000));
+				res.setHeader('X-Snapshot-Timestamp', cachedSnapshot.timestamp);
+				res.setHeader('X-Printer-Name', cachedSnapshot.printerName);
+				
+				console.log(`> Returning cached snapshot for ${printer.name}, age: ${Math.round(snapshotAge/1000)}s`);
+				res.send(cachedSnapshot.data);
+			} else {
+				return res.status(400).send('Camera not supported for this printer type');
+			}
+		} catch (error) {
+			console.error('Error capturing camera image:', error);
+			return res.status(500).send('Error capturing camera image');
+		}
 	})
 
 	app.post('/slice/:mediaId', async (req, res) => {
