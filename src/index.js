@@ -1,4 +1,4 @@
-import { BambuPrinter } from "bambu-js";
+// import { createBambuClient } from './bambu-client.js';
 import express from 'express'
 import http from 'http'
 import WebSocket from 'ws'
@@ -8,10 +8,13 @@ import path from 'path'
 import os from 'os'
 import FormData from 'form-data'
 import { captureBambuSnapshot } from './bambu-camera.js'
+import {createBambuClient } from './bambu-client.js'
+// const { createBambuClient } = require('./bambu-client');
+import { BambuPrinter } from 'bambu-js';
 
 let printers = null;
-const host = process.env.HOST || 'https://3d-api.arcode.online'
-// const host = process.env.HOST || 'http://localhost:3030'
+// const host = process.env.HOST || 'https://3d-api.arcode.online'
+const host = process.env.HOST || 'http://localhost:3030'
 const user = process.env.USER || 'system@arcode.online'
 const password = process.env.PASSWORD || '@83421!artur'
 let remoteToken = ''
@@ -30,16 +33,18 @@ const COOLDOWN_PERIOD_MINUTES = 3;
 
 async function updateRemotePrinters() {
 	if (updating) return
-	if (!updating) return
+	// if (!updating) return
 	console.log('> Updating remote printers')
 	updating = true
 	let promises = []
 	for (const printer of printers) {
+
 		promises.push(
-			remoteApi('PATCH', `printers/${printer._id}`, null, {state: printer.state, meta: printer.meta}).catch(error => {
+			remoteApi('PATCH', `printers/${printer._id}`, null, {data: printer.state, state: printer.state, meta: printer.meta}).catch(error => {
 				console.log('--- error updating state of printer ----')
+				console.log(JSON.stringify(printer.state, null, 2));
 				console.log('>>>> ', printer.name)
-				console.error(error)
+				console.error(JSON.stringify(error.response.data, null, 2))
 				console.log('---- ')
 			})
 		)
@@ -51,33 +56,54 @@ async function updateRemotePrinters() {
 
 
 async function connectToBambuPrinter(printer) {
-	const connection = new BambuPrinter(printer.host, printer.serial, printer.accessCode);
-    connection.on('update', (e) => {
-		printer.state = e
+	try {
+		printer.model = printer.model.toUpperCase().split(' ').join('');
+		const host = printer.host;
+		const config = {
+			deviceType: printer.model || 'A1',
+			serial: printer.serial,
+			host: printer.host,
+			accessCode: printer.accessCode,
+		};
+		startBambuSnapshotCapture(printer);
 
-		if (!printer.meta) printer.meta = {}
+		const client = createBambuClient(config);
+		await client.tryConnection();
 		
+        await client.connect(() => {
+			const data = client.getDevice();
+			let  startTime = data.printJob.startTime
+			const timeElapsed = startTime ? Math.floor((Date.now() - new Date(ParseInt(startTime)).getTime()) / 1000) : 0; 
+			const printer = printers.find(p => p.host === host);
+			printer.state = {
+				online: data?.info?.online || false,
+				status: data.printJob.gcodeState || 'unknown',
+				progress: data.printJob.printPercentage,
+				file: data.printJob.subtaskName,
+				timeRemaining: data.printJob.remainingTime,
+				timeElapsed,
+				hotendTemp: data.temperature?.nozzleTemp,
+				bedTemp: data.temperature?.bedTemp,
+				// fanSpeed: data., ???? precisa implementar
+				// fanHeatSpeed: data.,
+				// chanberTemp: undefined,
+				// filamentUsed: undefined,
+				// chamberTempTarget: undefined,
+				hotendTempTarget: data.temperature?.nozzleTargetTemp,
+				bedTempTarget: data.temperature?.bedTargetTemp,
+				// fanSpeedTarget: undefined,
+				// chanberFanSpeedTarget: undefined,
+				currentLayer: data.printJob.currentLayer,
+				totalLayers: data.printJob.totalLayers,
+			}
+		});
 
-		if (e?.controller?.printStage) {
-		  printer.meta.status = e?.controller?.printStage === 'PRINTING' ? 'printing' : 'idle';
-		}
+        await client.refresh();
 
-		if (e?.controller?.printName) {
-		  printer.meta.filename = e?.controller?.printName;
-		}
-	})
-	connection.on('disconnect', () => {
-		console.log(`Disconnected from Bambu printer at ${printer.host} with name ${printer.name}`);
-	});
-	connection.on('error', (error) => {
-		console.error(`Error Bambu printer at ${printer.host}:`, error);
-	})
-	await connection.connect();
-	console.log(`Connected to Bambu printer at ${printer.host} with name ${printer.name}`);
-	printer.connection = connection;
-
-	// Iniciar o processo de captura automática de snapshots
-	startBambuSnapshotCapture(printer);
+		printer.connection = client;
+	} catch (error) {
+		console.error( '> printer:', printer.name, "Error starting service:", error);
+	}
 }
 
 async function startBambuSnapshotCapture(printer) {
@@ -166,18 +192,46 @@ async function connectToCrealityPrinter(printer) {
 		const token = await axios.get(url).then(e => e.data.result)
 
 	    const { data } = await axios.get(
-			`http://${printer.host}:7125/printer/objects/query?print_stats`,
+			`http://${printer.host}:7125/printer/objects/query?print_stats&extruder&heater_bed&fan&heater_fan&temperature_sensor&display_status&output_pin&virtual_sdcard`,
 			{ params: { token } }
-		  );
+		);
+		// printer.meta = {}
+		// printer.meta.status = data.result.status.print_stats.state=== 'printing' ? 'printing' : 'idle'
+		// printer.meta.filename = data.result.status.print_stats.filename
+		// printer.meta.totalDuration = data.result.status.print_stats.total_duration
+		// printer.meta.printDuration = data.result.status.print_stats.print_duration
+		// printer.meta.filamentUsed = data.result.status.print_stats.filament_used
+		// printer.meta.currentLayer = data.result.status.print_stats.current_layer
+		// printer.meta.totalLayer = data.result.status.print_stats.total_layer
 
-		  printer.meta = {}
-		  printer.meta.status = data.result.status.print_stats.state=== 'printing' ? 'printing' : 'idle'
-		  printer.meta.filename = data.result.status.print_stats.filename
-		  printer.meta.totalDuration = data.result.status.print_stats.total_duration
-		  printer.meta.printDuration = data.result.status.print_stats.print_duration
-		  printer.meta.filamentUsed = data.result.status.print_stats.filament_used
-		  printer.meta.currentLayer = data.result.status.print_stats.current_layer
-		  printer.meta.totalLayer = data.result.status.print_stats.total_layer
+		printer.state = {
+			online: true, // Se chegou até aqui, a impressora está online
+			status: (data.result.status.print_stats.state || 'UNKNOWN').toUpperCase(),
+			progress: data.result.status.virtual_sdcard?.progress ? 
+				(data.result.status.virtual_sdcard.progress * 100) : // virtual_sdcard tem prioridade
+				(data.result.status.print_stats.state === 'PRINTING' ? 
+					(data.result.status.print_stats.print_duration / data.result.status.print_stats.total_duration * 100) : 
+					(printer.state?.progress ?? 0)), // Fallback para cálculo manual ou valor anterior
+			file: data.result.status.print_stats.filename || printer.state?.file || undefined,
+			timeRemaining: data.result.status.print_stats.state === 'PRINTING' ? 
+				(data.result.status.print_stats.total_duration - data.result.status.print_stats.print_duration) : 
+				(printer.state?.timeRemaining ?? undefined), // Manter tempo restante anterior
+			timeElapsed: data.result.status.print_stats.print_duration || 0,
+			hotendTemp: data.result.status.extruder?.temperature || undefined,
+			bedTemp: data.result.status.heater_bed?.temperature || undefined,
+			fanSpeed: data.result.status.output_pin?.fan0?.value || undefined, // K1 usa output_pin
+			fanHeatSpeed: data.result.status.output_pin?.fan1?.value || undefined, // K1 usa output_pin
+			chamberTemp: data.result.status.temperature_sensor?.chamber_temp?.temperature || undefined,
+			filamentUsed: data.result.status.print_stats.filament_used || undefined,
+			chamberTempTarget: data.result.status.temperature_sensor?.chamber_temp?.target || undefined,
+			hotendTempTarget: data.result.status.extruder?.target || undefined,
+			bedTempTarget: data.result.status.heater_bed?.target || undefined,
+			fanSpeedTarget: undefined,
+			chamberFanSpeedTarget: undefined,
+			currentLayer: data.result.status.display_status?.current_layer || data.result.status.print_stats.current_layer || undefined,
+			totalLayers: data.result.status.display_status?.total_layer || data.result.status.print_stats.total_layer || undefined,
+		}
+
 
 	  const ws = new WebSocket(`ws://${printer.host}:7125/websocket?token=${token}`);
 	  
@@ -327,40 +381,120 @@ async function connectToCrealityPrinter(printer) {
 		}));
 		
 		printer.ws = ws;
-		printer.state = {};
 		resolve(printer);
 	  });
 	  
 	  ws.on('message', (data) => {
 		try {
 		  const message = JSON.parse(data);
-		  if (message.method === 'notify_status_update') {
-			printer.state = message.params[0]
-		  }
+		  
+		  if (message.method === 'notify_status_update' && message.params && message.params[0]) {
+			const status = message.params[0];
+			
+			// Manter o estado atual se já existe, senão criar um novo
+			if (!printer.state) {
+				printer.state = {
+					online: true,
+					status: 'UNKNOWN',
+					progress: 0,
+					file:  undefined,
+					timeRemaining:  0,
+					timeElapsed: 0,
+					hotendTemp:  undefined,
+					bedTemp:  undefined,
+					fanSpeed:  undefined,
+					fanHeatSpeed:  undefined,
+					chamberTemp:  undefined,
+					filamentUsed:  undefined,
+					chamberTempTarget:  undefined,
+					hotendTempTarget:  undefined,
+					bedTempTarget:  undefined,
+					fanSpeedTarget: undefined,
+					chamberFanSpeedTarget: undefined,
+					currentLayer:  undefined,
+					totalLayers:  undefined,
+				};
+			}
+			
+			// Atualizar apenas os campos que vieram na mensagem
+			// console.log(JSON.stringify(status, null, 2))
+			if (status.print_stats) {
+				const printStats = status.print_stats;
 
-		  const printStats = message.params?.[0]?.print_stats;
+				printer.state.status = (printStats.state || printer.state.status).toUpperCase();
+				printer.state.file = printStats.filename !== undefined ? printStats.filename : printer.state.file;
+				printer.state.timeElapsed = printStats.print_duration ?? printer.state.timeElapsed;
+				printer.state.filamentUsed = printStats.filament_used ?? printer.state.filamentUsed;
+				printer.state.currentLayer = printStats.current_layer ?? printer.state.currentLayer;
+				printer.state.totalLayers = printStats.total_layer ?? printer.state.totalLayers;
 
-		  if (printStats?.state) {
-			printer.meta.status = printStats?.state === 'printing' ? 'printing' : 'idle';
-		  }
-
-		  if (printStats?.filename) {
-			printer.meta.filename = printStats?.filename;
-		  }
-		  if (printStats?.total_duration !== undefined) {
-			printer.meta.totalDuration = printStats?.total_duration;
-		  }
-		  if (printStats?.print_duration !== undefined) {
-			printer.meta.printDuration = printStats?.print_duration;
-		  }
-		  if (printStats?.filament_used !== undefined) {
-			printer.meta.filamentUsed = printStats?.filament_used;
-		  }
-		  if (printStats?.current_layer !== undefined) {
-			printer.meta.currentLayer = printStats?.current_layer;
-		  }
-		  if (printStats?.total_layer !== undefined) {
-			printer.meta.totalLayer = printStats?.total_layer;
+				// Calcular progresso e tempo restante se estiver imprimindo
+				if (printStats.state === 'PRINTING' && printStats.total_duration && printStats.print_duration) {
+					// Só calcular se não foi atualizado pelo virtual_sdcard
+					if (!status.virtual_sdcard || status.virtual_sdcard.progress === undefined) {
+						printer.state.progress = (printStats.print_duration / printStats.total_duration * 100);
+					}
+					printer.state.timeRemaining = printStats.total_duration - printStats.print_duration;
+				} else if (printStats.state !== 'PRINTING') {
+					// Quando não está imprimindo, manter o último valor de progresso e tempo restante
+					// Não resetar para undefined/0 desnecessariamente
+				}
+			}
+			
+			// Atualizar temperaturas
+			if (status.extruder) {
+				printer.state.hotendTemp = status.extruder.temperature !== undefined ? status.extruder.temperature : printer.state.hotendTemp;
+				printer.state.hotendTempTarget = status.extruder.target !== undefined ? status.extruder.target : printer.state.hotendTempTarget;
+			}
+			
+			if (status.heater_bed) {
+				printer.state.bedTemp = status.heater_bed.temperature !== undefined ? status.heater_bed.temperature : printer.state.bedTemp;
+				printer.state.bedTempTarget = status.heater_bed.target !== undefined ? status.heater_bed.target : printer.state.bedTempTarget;
+			}
+			
+			// Atualizar ventiladores - K1 usa output_pin para fans
+			if (status.output_pin) {
+				// Fan0 geralmente é o fan de resfriamento de peças
+				if (status.output_pin.fan0 && status.output_pin.fan0.value !== undefined) {
+					printer.state.fanSpeed = status.output_pin.fan0.value;
+				}
+				// Fan1 pode ser ventilador auxiliar/hotend
+				if (status.output_pin.fan1 && status.output_pin.fan1.value !== undefined) {
+					printer.state.fanHeatSpeed = status.output_pin.fan1.value;
+				}
+			}
+			
+			// Atualizar progresso via virtual_sdcard
+			if (status.virtual_sdcard) {
+				// virtual_sdcard.progress vem em decimal (0-1), converter para porcentagem
+				if (status.virtual_sdcard.progress !== undefined) {
+					printer.state.progress = status.virtual_sdcard.progress * 100;
+				}
+			}
+			
+			// Atualizar informações de camadas via display_status
+			if (status.display_status) {
+				printer.state.currentLayer = status.display_status.current_layer !== undefined ? 
+					status.display_status.current_layer : printer.state.currentLayer;
+				printer.state.totalLayers = status.display_status.total_layer !== undefined ? 
+					status.display_status.total_layer : printer.state.totalLayers;
+			}
+			
+			// Atualizar temperatura da câmara se disponível
+			if (status.temperature_sensor && status.temperature_sensor.chamber_temp) {
+				printer.state.chamberTemp = status.temperature_sensor.chamber_temp.temperature !== undefined ? 
+					status.temperature_sensor.chamber_temp.temperature : printer.state.chamberTemp;
+				printer.state.chamberTempTarget = status.temperature_sensor.chamber_temp.target !== undefined ? 
+					status.temperature_sensor.chamber_temp.target : printer.state.chamberTempTarget;
+			}
+			
+			// Atualizar temperature_fan se disponível (chamber_fan, etc.)
+			if (status.temperature_fan) {
+				// K1 pode ter chamber_fan como temperature_fan
+				if (status.temperature_fan.chamber_fan) {
+					// Podemos mapear para chamberFanSpeedTarget se necessário no futuro
+				}
+			}
 		  }
 
 		} catch (error) {
@@ -501,8 +635,21 @@ async function startApi({token, port}) {
 		console.log('>> parameters:', parameters)
 
 		if (printer.type === 'bambu') {
-			printer.connection?.[command]?.(parameters)
-			return res.send('ok')
+			// Com a nova biblioteca, enviamos comandos usando sendCommand
+			try {
+				const commandData = {
+					[command]: {
+						sequence_id: String(Date.now()),
+						command: command,
+						...parameters
+					}
+				};
+				printer.connection?.sendCommand(commandData);
+				return res.send('ok');
+			} catch (error) {
+				console.error('Error sending command:', error);
+				return res.status(500).send('Error sending command');
+			}
 		}
 
 		if (printer.type === 'k1') {
@@ -702,17 +849,17 @@ async function startApi({token, port}) {
 		} = req.params;
 
 
-		console.log(`> slicing mediaId: ${mediaId}`);
 
 		const printer = printers.find(p => p.host === printerHost);
 		if (!printer) {
 			return res.status(400).send('Printer not found');
 		}
+		console.log(`> printing mediaId: ${mediaId} on ${host}`);
 
 		const a = await remoteApi('GET', `medias/${mediaId}`)
-		console.log(a.name)
+		console.log(JSON.stringify(a, null, 2));
 
-		if (!a?.name.includes('.gcode')) {
+		if (!a?.name.includes('.gcode') && !a.originalname.includes('.gcode')) {
 			return res.status(400).send('Invalid media type');
 		}
 
@@ -808,6 +955,48 @@ async function startApi({token, port}) {
 					return res.status(400).send('Invalid media type, only 3mf files are supported for printing');
 				}
 				
+				const connection = new BambuPrinter(printer.host, printer.serial, printer.accessCode);
+				await connection.connect();
+
+				return connection?.manipulateFiles(async (context) => {
+					try {
+						await context.sendFile(tempFilePath, 'PROXIMO.3mf')
+						console.log(`Arquivo .3mf enviado com sucesso: ${tempFilePath}`);
+						res.status(200).send({success: true, message: 'print file sent'});
+					
+					} catch (error) {
+						console.error('Error starting print:', error);
+						res.status(500).send('Error starting print');
+					}
+					
+					fs.unlink(tempFilePath, (err) => {
+						if (err) {
+							console.error('Error deleting temporary file:', err);
+						} else {
+							console.log('Temporary file deleted:', tempFilePath);
+						}
+					});
+					await connection?.disconnect();
+					return
+				})
+
+
+				// TODO: Implementar upload e impressão de arquivos 3MF com a nova biblioteca Bambu
+				// A biblioteca personalizada ainda não implementa upload de arquivos
+				// console.log('Upload de arquivos 3MF para impressoras Bambu ainda não implementado na nova biblioteca');
+				
+				// fs.unlink(tempFilePath, (err) => {
+				// 	if (err) {
+				// 		console.error('Error deleting temporary file:', err);
+				// 	} else {
+				// 		console.log('Temporary file deleted:', tempFilePath);
+				// 	}
+				// });
+				
+				// return res.status(501).send('Upload de arquivos 3MF para impressoras Bambu ainda não implementado');
+				
+				/*
+				// Código antigo da biblioteca bambu-js
 				printer.connection?.manipulateFiles(async (context) => {
 					try {
 						await context.sendFile(tempFilePath, 'PROXIMO.3mf')
@@ -839,6 +1028,7 @@ async function startApi({token, port}) {
 						}
 					});
 				})
+				*/
 			}
 
 		}catch (error) {
@@ -913,11 +1103,11 @@ async function main() {
 
 		for (const printer of printers) {
 			if (printer.type === 'k1') {
-				await connectToCrealityPrinter(printer)
+				connectToCrealityPrinter(printer).catch(e => null)
 			}
 
 			if (printer.type === 'bambu') {
-				await connectToBambuPrinter(printer)
+				connectToBambuPrinter(printer).catch(e => null)
 			}
 		}
 

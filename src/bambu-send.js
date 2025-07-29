@@ -119,7 +119,7 @@ printer.connection = connection;
 printer.connection?.manipulateFiles(async (context) => {
 	try {
 		await context.sendFile(filePath, 'PROXIMO.3mf')
-        console.log(`Arquivo .3mf enviado com sucesso: ${filePath}`);
+    console.log(`Arquivo .3mf enviado com sucesso: ${filePath}`);
 	
 	} catch (error) {
 		console.error('Error starting print:', error);
