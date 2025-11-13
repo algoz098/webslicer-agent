@@ -10,6 +10,8 @@ deploy:
   script:
     # Update git in /mnt/arcode3d-printer-client using CI_JOB_TOKEN (no user/password in script)
     - cd /mnt/arcode3d-printer-client
+    # Allow git to operate in this directory even if owned by another user
+    - git config --global --add safe.directory /mnt/arcode3d-printer-client
     - git remote set-url origin "https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"
     - git pull
     - sudo -n /usr/bin/docker compose -f /home/artur/scripts/docker-compose.yml build --no-cache
