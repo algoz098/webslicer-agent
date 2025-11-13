@@ -8,5 +8,6 @@ deploy:
   only:
     - main
   script:
-    - sudo -n -E bash -lc 'cd /home/artur/scripts && docker compose build --no-cache && docker compose up -d'
+    - sudo -n /usr/bin/docker compose -f /home/artur/scripts/docker-compose.yml build --no-cache
+    - sudo -n /usr/bin/docker compose -f /home/artur/scripts/docker-compose.yml up -d
 
