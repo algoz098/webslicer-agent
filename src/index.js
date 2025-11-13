@@ -8,6 +8,7 @@ import path from 'path'
 import os from 'os'
 import FormData from 'form-data'
 import { captureBambuSnapshot } from './bambu-camera.js'
+import { captureK2Snapshot } from './k2-camera.js'
 import {createBambuClient } from './bambu-client.js'
 // const { createBambuClient } = require('./bambu-client');
 import { BambuPrinter } from 'bambu-js';
@@ -736,17 +737,17 @@ async function startApi({token, port}) {
 					proxy.destroy();
 				});
 			} else if (printer.type === 'k2') {
-				// K2 printer camera via HTTP (MJPEG - mesma porta que K1)
-				// A K2 Plus usa WebRTC nativamente, mas também expõe MJPEG na porta 8080
-				const url = `http://${host}:8080/?action=snapshot&timestamp=${Date.now()}`;
-				const proxy = http.get(url, (proxyRes) => {
-					proxyRes.pipe(res);
-				});
-
-				req.on('close', () => {
-					console.log('Client disconnected');
-					proxy.destroy();
-				});
+				// K2 printer camera via WebRTC (porta 8000)
+				// A K2 Plus usa camera-streamer com WebRTC
+				// Capturamos um frame do WebRTC e convertemos para JPEG usando Puppeteer
+				try {
+					const snapshot = await captureK2Snapshot(host);
+					res.setHeader('Content-Type', 'image/jpeg');
+					res.send(snapshot);
+				} catch (error) {
+					console.error(`Erro ao capturar snapshot da K2 ${host}:`, error.message);
+					res.status(500).send('Failed to capture K2 camera snapshot');
+				}
 			} else if (isBambuPrinter(printer.type)) {
 				// Bambu printer camera - retornar snapshot do cache
 				const cachedSnapshot = bambuSnapshotCache.get(printer.host);
