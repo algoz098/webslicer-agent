@@ -4,7 +4,7 @@ stages:
 deploy:
   stage: deploy
   tags:
-    - "3Etg3RqN"
+    - "server"
   only:
     - main
   script:
