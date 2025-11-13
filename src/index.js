@@ -31,6 +31,11 @@ const bambuSnapshotFailures = new Map();
 const MAX_CONSECUTIVE_FAILURES = 6;
 const COOLDOWN_PERIOD_MINUTES = 3;
 
+// Função auxiliar para verificar se é impressora Bambu
+function isBambuPrinter(type) {
+	return type === 'bambu' || type === 'a1 mini 0.4' || type === 'a1 0.4';
+}
+
 async function updateRemotePrinters() {
 	if (updating) return
 	// if (!updating) return
@@ -57,10 +62,20 @@ async function updateRemotePrinters() {
 
 async function connectToBambuPrinter(printer) {
 	try {
-		printer.model = printer.model.toUpperCase().split(' ').join('');
+		// Mapear o tipo para o deviceType correto
+		let deviceType = 'A1';
+		if (printer.type === 'a1 mini 0.4') {
+			deviceType = 'A1MINI';
+		} else if (printer.type === 'a1 0.4') {
+			deviceType = 'A1';
+		} else if (printer.model) {
+			// Fallback para o comportamento antigo
+			deviceType = printer.model.toUpperCase().split(' ').join('');
+		}
+
 		const host = printer.host;
 		const config = {
-			deviceType: printer.model || 'A1',
+			deviceType: deviceType,
 			serial: printer.serial,
 			host: printer.host,
 			accessCode: printer.accessCode,
@@ -634,7 +649,7 @@ async function startApi({token, port}) {
 		console.log(`>> sending command: ${command} to ${printer.name}`);
 		console.log('>> parameters:', parameters)
 
-		if (printer.type === 'bambu') {
+		if (isBambuPrinter(printer.type)) {
 			// Com a nova biblioteca, enviamos comandos usando sendCommand
 			try {
 				const commandData = {
@@ -652,7 +667,7 @@ async function startApi({token, port}) {
 			}
 		}
 
-		if (printer.type === 'k1') {
+		if (printer.type === 'k1' || printer.type === 'k2') {
 			printer.ws?.send(JSON.stringify({
 				"method": command,
 				"params": parameters,
@@ -696,9 +711,9 @@ async function startApi({token, port}) {
 		if (!host) return res.status(400).send('Bad request')
 		const printer = printers.find(printer => printer.host === host)
 		if (!printer) return res.status(400).send('Bad request')
-		
+
 		console.log(`> Camera request for printer: ${printer.name} (${printer.type}) at ${host}`)
-		
+
 		res.setHeader('Content-Type', 'image/jpeg');
 		res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
 		res.setHeader('Pragma', 'no-cache');
@@ -710,7 +725,7 @@ async function startApi({token, port}) {
 
 		try {
 			if (printer.type === 'k1') {
-				// K1 printer camera via HTTP
+				// K1 printer camera via HTTP (MJPEG)
 				const url = `http://${host}:8080/?action=snapshot&timestamp=${Date.now()}`;
 				const proxy = http.get(url, (proxyRes) => {
 					proxyRes.pipe(res);
@@ -720,22 +735,34 @@ async function startApi({token, port}) {
 					console.log('Client disconnected');
 					proxy.destroy();
 				});
-			} else if (printer.type === 'bambu') {
+			} else if (printer.type === 'k2') {
+				// K2 printer camera via HTTP (MJPEG - mesma porta que K1)
+				// A K2 Plus usa WebRTC nativamente, mas também expõe MJPEG na porta 8080
+				const url = `http://${host}:8080/?action=snapshot&timestamp=${Date.now()}`;
+				const proxy = http.get(url, (proxyRes) => {
+					proxyRes.pipe(res);
+				});
+
+				req.on('close', () => {
+					console.log('Client disconnected');
+					proxy.destroy();
+				});
+			} else if (isBambuPrinter(printer.type)) {
 				// Bambu printer camera - retornar snapshot do cache
 				const cachedSnapshot = bambuSnapshotCache.get(printer.host);
-				
+
 				if (!cachedSnapshot) {
 					return res.status(404).send('No snapshot available for this printer');
 				}
-				
+
 				const snapshotAge = Date.now() - cachedSnapshot.timestamp;
-				
+
 				// Adicionar header com a idade do snapshot
 				res.setHeader('X-Snapshot-Age-Ms', snapshotAge);
 				res.setHeader('X-Snapshot-Age-Seconds', Math.round(snapshotAge / 1000));
 				res.setHeader('X-Snapshot-Timestamp', cachedSnapshot.timestamp);
 				res.setHeader('X-Printer-Name', cachedSnapshot.printerName);
-				
+
 				console.log(`> Returning cached snapshot for ${printer.name}, age: ${Math.round(snapshotAge/1000)}s`);
 				res.send(cachedSnapshot.data);
 			} else {
@@ -901,14 +928,14 @@ async function startApi({token, port}) {
 			console.log('> media data:', a);
 
 			// send the file to the printer
-			if (printer.type === 'k1') {
+			if (printer.type === 'k1' || printer.type === 'k2') {
 				const fileBuffer = fs.readFileSync(tempFilePath);
 				const formData = new FormData();
-								
+
 				formData.append('file', fileBuffer, {
 					filename: a.name
 				});
-				
+
 				const url = `http://${printer.host}:7125/access/oneshot_token`
 				const token = await axios.get(url).then(e => e.data.result)
 				console.log('Enviando GCODE:' + a.name)
@@ -1102,11 +1129,11 @@ async function main() {
 		console.log('> connecting to printers...')
 
 		for (const printer of printers) {
-			if (printer.type === 'k1') {
+			if (printer.type === 'k1' || printer.type === 'k2') {
 				connectToCrealityPrinter(printer).catch(e => null)
 			}
 
-			if (printer.type === 'bambu') {
+			if (isBambuPrinter(printer.type)) {
 				connectToBambuPrinter(printer).catch(e => null)
 			}
 		}

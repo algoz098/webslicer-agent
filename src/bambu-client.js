@@ -34,10 +34,17 @@ function createBambuClient(config) {
     if (!config.serial) {
         throw new Error('Número de série é obrigatório');
     }
-    if (!['A1', 'A1MINI', 'a1', 'a1mini'].includes(config.deviceType)) {
+
+    // Aceitar A1, A1MINI e variações
+    const validTypes = ['A1', 'A1MINI', 'a1', 'a1mini', 'A10.4', 'A1MINI0.4'];
+    const normalizedType = config.deviceType?.toUpperCase().replace(/\s+/g, '');
+
+    if (!validTypes.includes(normalizedType)) {
         throw new Error('Tipo de dispositivo deve ser A1 ou A1MINI');
     }
-    config.deviceType = config.deviceType.toUpperCase();
+
+    // Normalizar para A1 ou A1MINI
+    config.deviceType = normalizedType.includes('MINI') ? 'A1MINI' : 'A1';
 
     // Estado interno
     let mqttClient = null;
