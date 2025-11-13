@@ -1,6 +1,3 @@
-variables:
-  SUDO_PASSWORD: "golpe432"
-
 stages:
   - deploy
 
@@ -11,5 +8,5 @@ deploy:
   only:
     - main
   script:
-    - echo "$SUDO_PASSWORD" | sudo -S -H -u artur bash -lc 'cd /home/artur/scripts && docker compose build --no-cache && docker compose up -d'
+    - sudo -n -E bash -lc 'cd /home/artur/scripts && docker compose build --no-cache && docker compose up -d'
 
