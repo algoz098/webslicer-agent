@@ -11,5 +11,5 @@ deploy:
   only:
     - main
   script:
-    - echo "$SUDO_PASSWORD" | sudo -S -E bash -lc 'cd /home/artur/scripts && docker compose build --no-cache && docker compose up -d'
+    - echo "$SUDO_PASSWORD" | sudo -S -H -u artur bash -lc 'cd /home/artur/scripts && docker compose build --no-cache && docker compose up -d'
 
