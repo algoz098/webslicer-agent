@@ -36,7 +36,7 @@ function createBambuClient(config) {
     }
 
     // Aceitar A1, A1MINI e variações
-    const validTypes = ['A1', 'A1MINI', 'a1', 'a1mini', 'A10.4', 'A1MINI0.4'];
+    const validTypes = ['A1', 'A1MINI', 'a1', 'a1 mini 0.4', "a1 0.4', 'a1mini', 'A10.4', 'A1MINI0.4'];
     const normalizedType = config.deviceType?.toUpperCase().replace(/\s+/g, '');
 
     if (!validTypes.includes(normalizedType)) {
