@@ -14,9 +14,10 @@ import {createBambuClient } from './bambu-client.js'
 import { BambuPrinter } from 'bambu-js';
 
 let printers = null;
-// const host = process.env.HOST || 'https://3d-api.arcode.online'
-const host = process.env.HOST || 'http://localhost:3030'
-const user = process.env.USER || 'system@arcode.online'
+const host = process.env.HOST || 'https://3d-api.arcode.online'
+// const host = process.env.HOST || 'http://localhost:3030'
+const user = 'system@arcode.online'
+// const user = process.env.USER || 'system@arcode.online'
 const password = process.env.PASSWORD || '@83421!artur'
 let remoteToken = ''
 let updating = false
