@@ -1,0 +1,12 @@
+stages:
+  - deploy
+
+deploy:
+  stage: deploy
+  tags:
+    - "3Etg3RqN"
+  only:
+    - main
+  script:
+    - sudo -E bash -lc 'cd /home/artur/scripts && docker compose build --no-cache && docker compose up -d'
+
