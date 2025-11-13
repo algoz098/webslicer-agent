@@ -4,7 +4,7 @@ stages:
 deploy:
   stage: deploy
   tags:
-    - "server"
+    - "empresa"
   only:
     - main
   script:
