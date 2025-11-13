@@ -10,7 +10,7 @@ deploy:
   script:
     # update git in /home/artur/arcode3d-printer-client with username and password as variables but inline
     - cd /mnt/arcode3d-printer-client
-    - git pull https://$GIT_USERNAME:$GIT_PASSWORD@github.com/ArturPantoja/arcode3d-printer-client.git
+    - git pull 
     - sudo -n /usr/bin/docker compose -f /home/artur/scripts/docker-compose.yml build --no-cache
     - sudo -n /usr/bin/docker compose -f /home/artur/scripts/docker-compose.yml up -d
 
