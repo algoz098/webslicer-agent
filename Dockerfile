@@ -19,7 +19,8 @@ COPY src/ ./src/
 # Declare environment variables that will be set in docker-compose.yml
 ENV HOST \
     USER \
-    PASSWORD
+    PASSWORD \
+    GO2RTC_BASE_URL
 
 # Start the application
 CMD ["npm", "start"]

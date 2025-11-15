@@ -8,13 +8,14 @@ import path from 'path'
 import os from 'os'
 import FormData from 'form-data'
 import { captureBambuSnapshot } from './bambu-camera.js'
-import { captureK2Snapshot } from './k2-camera.js'
 import {createBambuClient } from './bambu-client.js'
+import { initGo2rtcIfManaged } from './go2rtc-manager.js'
 // const { createBambuClient } = require('./bambu-client');
 import { BambuPrinter } from 'bambu-js';
 
 let printers = null;
 const host = process.env.HOST || 'https://3d-api.arcode.online'
+// const host = 'http://localhost:3031'
 // const host = process.env.HOST || 'http://localhost:3030'
 const user = 'system@arcode.online'
 // const user = process.env.USER || 'system@arcode.online'
@@ -29,6 +30,7 @@ const bambuSnapshotCache = new Map();
 // Controle de falhas para snapshots das impressoras Bambu
 const bambuSnapshotFailures = new Map();
 
+
 // Configurações para controle de falhas de snapshot
 const MAX_CONSECUTIVE_FAILURES = 6;
 const COOLDOWN_PERIOD_MINUTES = 3;
@@ -36,6 +38,44 @@ const COOLDOWN_PERIOD_MINUTES = 3;
 // Função auxiliar para verificar se é impressora Bambu
 function isBambuPrinter(type) {
 	return type === 'bambu' || type === 'a1 mini 0.4' || type === 'a1 0.4';
+}
+
+
+// Base URL do servidor go2rtc (ex: http://go2rtc:1984)
+// Obrigatorio para camera K2; sem isso a captura vai falhar explicitamente.
+
+function getGo2rtcBaseUrl() {
+	const baseUrl = process.env.GO2RTC_BASE_URL;
+	if (!baseUrl) {
+		throw new Error('GO2RTC_BASE_URL nao configurada. Configure a URL do servidor go2rtc.');
+	}
+	// Remover eventual barra final para evitar "//" na URL.
+	return baseUrl.replace(/\/$/, '');
+}
+
+// Monta a especificacao de stream WebRTC da K2 entendida pelo go2rtc.
+// Usa o formato oficial: webrtc:http://<ip>:8000/call/webrtc_local#format=creality
+function buildK2Go2rtcSource(ip) {
+	return `webrtc:http://${ip}:8000/call/webrtc_local#format=creality`;
+}
+
+async function captureK2SnapshotViaGo2rtc(printer) {
+	const baseUrl = getGo2rtcBaseUrl();
+	const src = buildK2Go2rtcSource(printer.host);
+	const url = `${baseUrl}/api/frame.jpeg?src=${encodeURIComponent(src)}`;
+
+	console.log(`> Requesting K2 snapshot via go2rtc for ${printer.name} (${printer.host})`);
+
+	const response = await axios.get(url, {
+		responseType: 'arraybuffer',
+		timeout: 8000,
+	});
+
+	if (response.status !== 200) {
+		throw new Error(`go2rtc respondeu status ${response.status}`);
+	}
+
+	return Buffer.from(response.data);
 }
 
 async function updateRemotePrinters() {
@@ -47,7 +87,14 @@ async function updateRemotePrinters() {
 	for (const printer of printers) {
 
 		promises.push(
-			remoteApi('PATCH', `printers/${printer._id}`, null, {data: printer.state, state: printer.state, meta: printer.meta}).catch(error => {
+			remoteApi('PATCH', `printers/${printer._id}`, null, {data: printer.state, state: printer.state, meta: printer.meta})
+			// .then(e => {
+			// 	console.log('---- printer updated ----')
+			// 	console.log(JSON.stringify(printer.state, null, 2));
+			// 	console.log('>>>> ', printer.name)
+			// 	console.log('---- ')
+			// })
+			.catch(error => {
 				console.log('--- error updating state of printer ----')
 				console.log(JSON.stringify(printer.state, null, 2));
 				console.log('>>>> ', printer.name)
@@ -86,11 +133,11 @@ async function connectToBambuPrinter(printer) {
 
 		const client = createBambuClient(config);
 		await client.tryConnection();
-		
+
         await client.connect(() => {
 			const data = client.getDevice();
 			let  startTime = data.printJob.startTime
-			const timeElapsed = startTime ? Math.floor((Date.now() - new Date(ParseInt(startTime)).getTime()) / 1000) : 0; 
+			const timeElapsed = startTime ? Math.floor((Date.now() - new Date(ParseInt(startTime)).getTime()) / 1000) : 0;
 			const printer = printers.find(p => p.host === host);
 			printer.state = {
 				online: data?.info?.online || false,
@@ -125,7 +172,7 @@ async function connectToBambuPrinter(printer) {
 
 async function startBambuSnapshotCapture(printer) {
 	console.log(`> Starting automatic snapshot capture for Bambu printer: ${printer.name}`);
-	
+
 	// Inicializar controle de falhas para esta impressora
 	if (!bambuSnapshotFailures.has(printer.host)) {
 		bambuSnapshotFailures.set(printer.host, {
@@ -134,15 +181,15 @@ async function startBambuSnapshotCapture(printer) {
 			isInCooldown: false
 		});
 	}
-	
+
 	const captureSnapshot = async () => {
 		const failureInfo = bambuSnapshotFailures.get(printer.host);
-		
+
 		// Verificar se está em período de cooldown (10 minutos)
 		if (failureInfo.isInCooldown) {
 			const timeSinceLastFail = Date.now() - failureInfo.lastFailTime;
 			const cooldownPeriod = COOLDOWN_PERIOD_MINUTES * 60 * 1000; // Converter minutos para ms
-			
+
 			if (timeSinceLastFail < cooldownPeriod) {
 				// Ainda em cooldown, não tentar capturar
 				return;
@@ -153,7 +200,7 @@ async function startBambuSnapshotCapture(printer) {
 				console.log(`> Cooldown expirado para ${printer.name}, retomando capturas de snapshot`);
 			}
 		}
-		
+
 		// Se já atingiu 3 falhas, não executar mais até o cooldown
 		if (failureInfo.count >= MAX_CONSECUTIVE_FAILURES) {
 			if (!failureInfo.isInCooldown) {
@@ -163,7 +210,7 @@ async function startBambuSnapshotCapture(printer) {
 			}
 			return;
 		}
-		
+
 		try {
 			const imageData = await captureBambuSnapshot(printer.host, printer.accessCode);
 			bambuSnapshotCache.set(printer.host, {
@@ -171,20 +218,20 @@ async function startBambuSnapshotCapture(printer) {
 				timestamp: Date.now(),
 				printerName: printer.name
 			});
-			
+
 			// Reset contador de falhas em caso de sucesso
 			failureInfo.count = 0;
 			failureInfo.isInCooldown = false;
-			
+
 		} catch (error) {
 			failureInfo.count++;
 			failureInfo.lastFailTime = Date.now();
-			
+
 			// Só mostrar log se ainda não atingiu o limite
 			if (failureInfo.count <= MAX_CONSECUTIVE_FAILURES) {
 				console.error(`Error capturing snapshot for ${printer.name} (${failureInfo.count}/${MAX_CONSECUTIVE_FAILURES}):`, error.message);
 			}
-			
+
 			// Após 3 falhas consecutivas, entrar em cooldown de 10 minutos
 			if (failureInfo.count >= MAX_CONSECUTIVE_FAILURES && !failureInfo.isInCooldown) {
 				failureInfo.isInCooldown = true;
@@ -195,10 +242,10 @@ async function startBambuSnapshotCapture(printer) {
 
 	// Capturar o primeiro snapshot imediatamente
 	await captureSnapshot();
-	
+
 	// Configurar interval para capturar snapshots a cada 1000ms
 	const intervalId = setInterval(captureSnapshot, 1000);
-	
+
 	// Armazenar o ID do interval no printer para poder limpar depois se necessário
 	printer.snapshotIntervalId = intervalId;
 }
@@ -224,14 +271,14 @@ async function connectToCrealityPrinter(printer) {
 		printer.state = {
 			online: true, // Se chegou até aqui, a impressora está online
 			status: (data.result.status.print_stats.state || 'UNKNOWN').toUpperCase(),
-			progress: data.result.status.virtual_sdcard?.progress ? 
+			progress: data.result.status.virtual_sdcard?.progress ?
 				(data.result.status.virtual_sdcard.progress * 100) : // virtual_sdcard tem prioridade
-				(data.result.status.print_stats.state === 'PRINTING' ? 
-					(data.result.status.print_stats.print_duration / data.result.status.print_stats.total_duration * 100) : 
+				(data.result.status.print_stats.state === 'PRINTING' ?
+					(data.result.status.print_stats.print_duration / data.result.status.print_stats.total_duration * 100) :
 					(printer.state?.progress ?? 0)), // Fallback para cálculo manual ou valor anterior
 			file: data.result.status.print_stats.filename || printer.state?.file || undefined,
-			timeRemaining: data.result.status.print_stats.state === 'PRINTING' ? 
-				(data.result.status.print_stats.total_duration - data.result.status.print_stats.print_duration) : 
+			timeRemaining: data.result.status.print_stats.state === 'PRINTING' ?
+				(data.result.status.print_stats.total_duration - data.result.status.print_stats.print_duration) :
 				(printer.state?.timeRemaining ?? undefined), // Manter tempo restante anterior
 			timeElapsed: data.result.status.print_stats.print_duration || 0,
 			hotendTemp: data.result.status.extruder?.temperature || undefined,
@@ -251,10 +298,10 @@ async function connectToCrealityPrinter(printer) {
 
 
 	  const ws = new WebSocket(`ws://${printer.host}:7125/websocket?token=${token}`);
-	  
+
 	  ws.on('open', () => {
 		console.log(`Connected to Creality printer at ${printer.host}`);
-		
+
 		ws.send(JSON.stringify({
 		  "method":"printer.objects.subscribe",
 		  "jsonrpc":"2.0",
@@ -396,18 +443,19 @@ async function connectToCrealityPrinter(printer) {
 			}
 			}
 		}));
-		
+
 		printer.ws = ws;
+
 		resolve(printer);
 	  });
-	  
+
 	  ws.on('message', (data) => {
 		try {
 		  const message = JSON.parse(data);
-		  
+
 		  if (message.method === 'notify_status_update' && message.params && message.params[0]) {
 			const status = message.params[0];
-			
+
 			// Manter o estado atual se já existe, senão criar um novo
 			if (!printer.state) {
 				printer.state = {
@@ -432,7 +480,7 @@ async function connectToCrealityPrinter(printer) {
 					totalLayers:  undefined,
 				};
 			}
-			
+
 			// Atualizar apenas os campos que vieram na mensagem
 			// console.log(JSON.stringify(status, null, 2))
 			if (status.print_stats) {
@@ -457,18 +505,18 @@ async function connectToCrealityPrinter(printer) {
 					// Não resetar para undefined/0 desnecessariamente
 				}
 			}
-			
+
 			// Atualizar temperaturas
 			if (status.extruder) {
 				printer.state.hotendTemp = status.extruder.temperature !== undefined ? status.extruder.temperature : printer.state.hotendTemp;
 				printer.state.hotendTempTarget = status.extruder.target !== undefined ? status.extruder.target : printer.state.hotendTempTarget;
 			}
-			
+
 			if (status.heater_bed) {
 				printer.state.bedTemp = status.heater_bed.temperature !== undefined ? status.heater_bed.temperature : printer.state.bedTemp;
 				printer.state.bedTempTarget = status.heater_bed.target !== undefined ? status.heater_bed.target : printer.state.bedTempTarget;
 			}
-			
+
 			// Atualizar ventiladores - K1 usa output_pin para fans
 			if (status.output_pin) {
 				// Fan0 geralmente é o fan de resfriamento de peças
@@ -480,7 +528,7 @@ async function connectToCrealityPrinter(printer) {
 					printer.state.fanHeatSpeed = status.output_pin.fan1.value;
 				}
 			}
-			
+
 			// Atualizar progresso via virtual_sdcard
 			if (status.virtual_sdcard) {
 				// virtual_sdcard.progress vem em decimal (0-1), converter para porcentagem
@@ -488,23 +536,23 @@ async function connectToCrealityPrinter(printer) {
 					printer.state.progress = status.virtual_sdcard.progress * 100;
 				}
 			}
-			
+
 			// Atualizar informações de camadas via display_status
 			if (status.display_status) {
-				printer.state.currentLayer = status.display_status.current_layer !== undefined ? 
+				printer.state.currentLayer = status.display_status.current_layer !== undefined ?
 					status.display_status.current_layer : printer.state.currentLayer;
-				printer.state.totalLayers = status.display_status.total_layer !== undefined ? 
+				printer.state.totalLayers = status.display_status.total_layer !== undefined ?
 					status.display_status.total_layer : printer.state.totalLayers;
 			}
-			
+
 			// Atualizar temperatura da câmara se disponível
 			if (status.temperature_sensor && status.temperature_sensor.chamber_temp) {
-				printer.state.chamberTemp = status.temperature_sensor.chamber_temp.temperature !== undefined ? 
+				printer.state.chamberTemp = status.temperature_sensor.chamber_temp.temperature !== undefined ?
 					status.temperature_sensor.chamber_temp.temperature : printer.state.chamberTemp;
-				printer.state.chamberTempTarget = status.temperature_sensor.chamber_temp.target !== undefined ? 
+				printer.state.chamberTempTarget = status.temperature_sensor.chamber_temp.target !== undefined ?
 					status.temperature_sensor.chamber_temp.target : printer.state.chamberTempTarget;
 			}
-			
+
 			// Atualizar temperature_fan se disponível (chamber_fan, etc.)
 			if (status.temperature_fan) {
 				// K1 pode ter chamber_fan como temperature_fan
@@ -518,12 +566,12 @@ async function connectToCrealityPrinter(printer) {
 		  console.error('Error parsing message:', error);
 		}
 	  });
-	  
+
 	  ws.on('error', (error) => {
 		console.error(`WebSocket error for ${printer.name}:`, error);
 		reject(error);
 	  });
-	  
+
 	  ws.on('close', () => {
 		console.log(`Disconnected from ${printer.name}`);
 		// Reconectar após um tempo
@@ -620,7 +668,7 @@ async function startApi({token, port}) {
 	const app = express()
 	app.use(express.json())
 	app.use(express.urlencoded({ extended: true }))
-	
+
 	app.use((req, res, next) => {
 		if (req.query.token !== token) {
 			return res.status(401).send('Unauthorized')
@@ -647,7 +695,7 @@ async function startApi({token, port}) {
 			parameters
 		} = req.body
 		if (!command) return res.status(400).send('Bad request')
-		
+
 		console.log(`>> sending command: ${command} to ${printer.name}`);
 		console.log('>> parameters:', parameters)
 
@@ -691,12 +739,12 @@ async function startApi({token, port}) {
 		if (!printer) return res.status(400).send('Bad request')
 
 		const data = {
-			type: printer.type, 
-			model: printer.model, 
-			name: printer.name, 
-			host: printer.host, 
-			serial: printer.serial, 
-			accessCode: printer.accessCode, 
+			type: printer.type,
+			model: printer.model,
+			name: printer.name,
+			host: printer.host,
+			serial: printer.serial,
+			accessCode: printer.accessCode,
 			state: printer.state
 		}
 
@@ -738,17 +786,11 @@ async function startApi({token, port}) {
 					proxy.destroy();
 				});
 			} else if (printer.type === 'k2') {
-				// K2 printer camera via WebRTC (porta 8000)
-				// A K2 Plus usa camera-streamer com WebRTC
-				// Capturamos um frame do WebRTC e convertemos para JPEG usando Puppeteer
-				try {
-					const snapshot = await captureK2Snapshot(host);
-					res.setHeader('Content-Type', 'image/jpeg');
-					res.send(snapshot);
-				} catch (error) {
-					console.error(`Erro ao capturar snapshot da K2 ${host}:`, error.message);
-					res.status(500).send('Failed to capture K2 camera snapshot');
-				}
+				// K2 printer camera - snapshot via go2rtc (WebRTC tratado pelo go2rtc)
+				const imageData = await captureK2SnapshotViaGo2rtc(printer);
+
+				console.log(`> Returning K2 snapshot via go2rtc for ${printer.name}`);
+				res.send(imageData);
 			} else if (isBambuPrinter(printer.type)) {
 				// Bambu printer camera - retornar snapshot do cache
 				const cachedSnapshot = bambuSnapshotCache.get(printer.host);
@@ -802,13 +844,13 @@ async function startApi({token, port}) {
 
 		// save download to the temp folder
 		console.log('> downloading media from:', mediaUrl)
-		
+
 		try {
 			// Create temporary file path
 			const tempDir = os.tmpdir();
 			const tempFileName = `${mediaId}_${Date.now()}_${a.name}`;
 			const tempFilePath = path.join(tempDir, tempFileName);
-			
+
 
 			// Download file in chunks
 			const response = await axios({
@@ -822,7 +864,7 @@ async function startApi({token, port}) {
 
 			// Create write stream
 			const writer = fs.createWriteStream(tempFilePath);
-			
+
 			// Pipe the response to the file
 			response.data.pipe(writer);
 
@@ -874,7 +916,7 @@ async function startApi({token, port}) {
 	app.get('/print/gcode/:mediaId/:printerHost', async (req, res) => {
 		const {
 			mediaId,
-			printerHost	
+			printerHost
 		} = req.params;
 
 
@@ -901,7 +943,7 @@ async function startApi({token, port}) {
 		const tempDir = os.tmpdir();
 		const tempFileName = `${mediaId}_${Date.now()}_${a.name}`;
 		const tempFilePath = path.join(tempDir, tempFileName);
-		
+
 		try {
 
 			// Download file in chunks
@@ -916,7 +958,7 @@ async function startApi({token, port}) {
 
 			// Create write stream
 			const writer = fs.createWriteStream(tempFilePath);
-			
+
 			// Pipe the response to the file
 			response.data.pipe(writer);
 
@@ -983,7 +1025,7 @@ async function startApi({token, port}) {
 					});
 					return res.status(400).send('Invalid media type, only 3mf files are supported for printing');
 				}
-				
+
 				const connection = new BambuPrinter(printer.host, printer.serial, printer.accessCode);
 				await connection.connect();
 
@@ -992,12 +1034,12 @@ async function startApi({token, port}) {
 						await context.sendFile(tempFilePath, 'PROXIMO.3mf')
 						console.log(`Arquivo .3mf enviado com sucesso: ${tempFilePath}`);
 						res.status(200).send({success: true, message: 'print file sent'});
-					
+
 					} catch (error) {
 						console.error('Error starting print:', error);
 						res.status(500).send('Error starting print');
 					}
-					
+
 					fs.unlink(tempFilePath, (err) => {
 						if (err) {
 							console.error('Error deleting temporary file:', err);
@@ -1013,7 +1055,7 @@ async function startApi({token, port}) {
 				// TODO: Implementar upload e impressão de arquivos 3MF com a nova biblioteca Bambu
 				// A biblioteca personalizada ainda não implementa upload de arquivos
 				// console.log('Upload de arquivos 3MF para impressoras Bambu ainda não implementado na nova biblioteca');
-				
+
 				// fs.unlink(tempFilePath, (err) => {
 				// 	if (err) {
 				// 		console.error('Error deleting temporary file:', err);
@@ -1021,9 +1063,9 @@ async function startApi({token, port}) {
 				// 		console.log('Temporary file deleted:', tempFilePath);
 				// 	}
 				// });
-				
+
 				// return res.status(501).send('Upload de arquivos 3MF para impressoras Bambu ainda não implementado');
-				
+
 				/*
 				// Código antigo da biblioteca bambu-js
 				printer.connection?.manipulateFiles(async (context) => {
@@ -1031,9 +1073,9 @@ async function startApi({token, port}) {
 						await context.sendFile(tempFilePath, 'PROXIMO.3mf')
 
 						// Nao consegui fazer a impressao acontecer automaticamente, mas o upload acontece.
-					
+
 						printer.connection?.printProjectFile(
-							'PROXIMO.3mf', 
+							'PROXIMO.3mf',
 							"plate_1.gcode",
 							`${Date.now()}`,
 							null,
@@ -1111,6 +1153,10 @@ async function startApi({token, port}) {
 async function main() {
 	try {
 		console.log('---- STARTING ----')
+
+		// Inicializa go2rtc em modo gerenciado, se configurado
+		await initGo2rtcIfManaged();
+
 		console.log('> requesting configuration...')
 		const config = await requestConfiguration()
 		printers = config.printers

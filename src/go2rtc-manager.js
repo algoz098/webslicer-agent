@@ -1,0 +1,214 @@
+import { spawn } from 'child_process'
+import axios from 'axios'
+
+/**
+ * Gerencia a execucao do binario go2rtc em modo "managed".
+ * Nao baixa nem instala o binario; apenas executa o caminho configurado.
+ *
+ * Modo de uso em desenvolvimento, por exemplo:
+ *  - GO2RTC_MODE=managed
+ *  - GO2RTC_BINARY_PATH=/caminho/para/go2rtc (ou "go2rtc" se estiver no PATH)
+ *  - (opcional) GO2RTC_ARGS="-config /path/go2rtc.yaml"
+ *  - (opcional) GO2RTC_BASE_URL override se nao for http://127.0.0.1:1984
+ */
+let go2rtcProcess = null
+let go2rtcDockerContainerId = null
+let shutdownHooksRegistered = false
+
+export async function initGo2rtcIfManaged() {
+	// Por padrao, rodamos em modo 'managed' para que o Node controle o go2rtc.
+	const mode = process.env.GO2RTC_MODE || 'managed'
+
+	if (mode !== 'managed') {
+		return
+	}
+
+	if (go2rtcProcess || go2rtcDockerContainerId) {
+		return
+	}
+
+	const baseUrl = process.env.GO2RTC_BASE_URL || 'http://127.0.0.1:1984'
+	process.env.GO2RTC_BASE_URL = baseUrl
+
+	// 1) tenta iniciar binario local
+	try {
+		await startLocalGo2rtc(baseUrl)
+		registerShutdownHooks()
+		return
+	} catch (error) {
+		console.error('> Failed to start local go2rtc binary:', error)
+	}
+
+	// 2) se falhar, tenta via Docker
+	try {
+		await startDockerGo2rtc(baseUrl)
+		registerShutdownHooks()
+		return
+	} catch (error) {
+		console.error('> Failed to start go2rtc via Docker:', error)
+	}
+
+	// 3) se ainda assim falhar, nao iniciamos o servidor
+	throw new Error('Nao foi possivel iniciar go2rtc nem localmente nem via Docker. Abortando servidor.')
+}
+
+async function startLocalGo2rtc(baseUrl) {
+	const binaryPath = process.env.GO2RTC_BINARY_PATH || 'go2rtc'
+	const args = process.env.GO2RTC_ARGS ? process.env.GO2RTC_ARGS.split(' ') : []
+
+	console.log(`> Starting go2rtc local binary: ${binaryPath} ${args.join(' ')}`)
+
+	return new Promise((resolve, reject) => {
+		let finished = false
+
+		go2rtcProcess = spawn(binaryPath, args, {
+			stdio: 'inherit',
+		})
+
+		go2rtcProcess.on('error', (error) => {
+			if (finished) return
+			finished = true
+			console.error('> Failed to spawn local go2rtc process:', error)
+			go2rtcProcess = null
+			reject(error)
+		})
+
+		waitForGo2rtcReady(baseUrl)
+			.then(() => {
+				if (finished) return
+				finished = true
+				console.log(`> go2rtc (local) is ready at ${baseUrl}`)
+				resolve()
+			})
+			.catch((error) => {
+				if (finished) return
+				finished = true
+				console.error('> go2rtc (local) did not become ready:', error.message)
+				if (go2rtcProcess) {
+					go2rtcProcess.kill('SIGTERM')
+					go2rtcProcess = null
+				}
+				reject(error)
+			})
+	})
+}
+
+async function startDockerGo2rtc(baseUrl) {
+	const dockerImage = process.env.GO2RTC_DOCKER_IMAGE || 'alexxit/go2rtc'
+	const dockerName = process.env.GO2RTC_DOCKER_NAME || 'go2rtc_printer_client'
+
+	console.log(`> Starting go2rtc via Docker: image=${dockerImage}`)
+
+	return new Promise((resolve, reject) => {
+		const args = ['run', '-d', '--rm', '-p', '1984:1984', '-p', '8554:8554', '--name', dockerName, dockerImage]
+		const docker = spawn('docker', args, {
+			stdio: ['ignore', 'pipe', 'inherit'],
+		})
+
+		let stdout = ''
+		let finished = false
+
+		docker.stdout.on('data', (data) => {
+			stdout += data.toString()
+		})
+
+		docker.on('error', (error) => {
+			if (finished) return
+			finished = true
+			reject(error)
+		})
+
+		docker.on('exit', async (code) => {
+			if (finished) return
+			finished = true
+
+			if (code !== 0) {
+				return reject(new Error(`docker run exited with code ${code}`))
+			}
+
+			const containerId = stdout.trim()
+			if (!containerId) {
+				return reject(new Error('docker run did not return a container id'))
+			}
+
+			go2rtcDockerContainerId = containerId
+
+			try {
+				await waitForGo2rtcReady(baseUrl)
+				console.log(`> go2rtc (docker) is ready at ${baseUrl}`)
+				resolve()
+			} catch (error) {
+				console.error('> go2rtc (docker) did not become ready:', error.message)
+				await stopDockerContainer(containerId)
+				go2rtcDockerContainerId = null
+				reject(error)
+			}
+		})
+	})
+}
+
+function registerShutdownHooks() {
+	if (shutdownHooksRegistered) return
+	shutdownHooksRegistered = true
+
+	const stop = async () => {
+		if (go2rtcProcess) {
+			console.log('> Stopping managed go2rtc process (local)')
+			go2rtcProcess.kill('SIGTERM')
+			go2rtcProcess = null
+		}
+
+		if (go2rtcDockerContainerId) {
+			console.log('> Stopping managed go2rtc docker container', go2rtcDockerContainerId)
+			await stopDockerContainer(go2rtcDockerContainerId)
+			go2rtcDockerContainerId = null
+		}
+	}
+
+	process.on('exit', () => {
+		stop().catch(() => {})
+	})
+
+	process.on('SIGINT', () => {
+		stop()
+			.finally(() => process.exit(0))
+	})
+
+	process.on('SIGTERM', () => {
+		stop()
+			.finally(() => process.exit(0))
+	})
+}
+
+async function waitForGo2rtcReady(baseUrl, timeoutMs = 10000) {
+	const start = Date.now()
+	const endpoint = `${baseUrl.replace(/\/$/, '')}/api/streams`
+
+	while (true) {
+		try {
+			await axios.get(endpoint, { timeout: 2000 })
+			return
+		} catch (error) {
+			if (Date.now() - start > timeoutMs) {
+				throw new Error(`go2rtc did not become ready at ${endpoint} within ${timeoutMs}ms`)
+			}
+			await delay(500)
+		}
+	}
+}
+
+function delay(ms) {
+	return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function stopDockerContainer(containerId) {
+	return new Promise((resolve) => {
+		const docker = spawn('docker', ['stop', containerId], {
+			stdio: 'inherit',
+		})
+		docker.on('exit', () => resolve())
+		docker.on('error', () => resolve())
+	})
+}
+
+
