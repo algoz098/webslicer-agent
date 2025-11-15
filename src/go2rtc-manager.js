@@ -30,22 +30,22 @@ export async function initGo2rtcIfManaged() {
 	const baseUrl = process.env.GO2RTC_BASE_URL || 'http://127.0.0.1:1984'
 	process.env.GO2RTC_BASE_URL = baseUrl
 
-	// 1) tenta iniciar binario local
-	try {
-		await startLocalGo2rtc(baseUrl)
-		registerShutdownHooks()
-		return
-	} catch (error) {
-		console.error('> Failed to start local go2rtc binary:', error)
-	}
-
-	// 2) se falhar, tenta via Docker
+	// 1) tenta iniciar via Docker (imagem master com suporte oficial a K2)
 	try {
 		await startDockerGo2rtc(baseUrl)
 		registerShutdownHooks()
 		return
 	} catch (error) {
 		console.error('> Failed to start go2rtc via Docker:', error)
+	}
+
+	// 2) se falhar, tenta binario local (para cenarios avancados em que o dev controla a versao)
+	try {
+		await startLocalGo2rtc(baseUrl)
+		registerShutdownHooks()
+		return
+	} catch (error) {
+		console.error('> Failed to start local go2rtc binary:', error)
 	}
 
 	// 3) se ainda assim falhar, nao iniciamos o servidor
@@ -94,7 +94,8 @@ async function startLocalGo2rtc(baseUrl) {
 }
 
 async function startDockerGo2rtc(baseUrl) {
-	const dockerImage = process.env.GO2RTC_DOCKER_IMAGE || 'alexxit/go2rtc'
+	// Usar por padrao a imagem dev/master, que inclui suporte oficial ao formato Creality K2 (#format=creality)
+	const dockerImage = process.env.GO2RTC_DOCKER_IMAGE || 'alexxit/go2rtc:master'
 	const dockerName = process.env.GO2RTC_DOCKER_NAME || 'go2rtc_printer_client'
 
 	console.log(`> Starting go2rtc via Docker: image=${dockerImage}`)

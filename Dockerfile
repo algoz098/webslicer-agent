@@ -10,21 +10,8 @@ COPY package*.json ./
 # Install dependencies
 RUN npm ci --only=production
 
-# Install go2rtc binary inside the image so that Node can gerenciar ele localmente
-ARG TARGETARCH
-RUN apk add --no-cache curl ffmpeg \
-	&& arch="${TARGETARCH:-amd64}" \
-	&& if [ "$arch" = "amd64" ]; then \
-		GO2RTC_URL="https://github.com/AlexxIT/go2rtc/releases/latest/download/go2rtc_linux_amd64"; \
-	elif [ "$arch" = "arm64" ]; then \
-		GO2RTC_URL="https://github.com/AlexxIT/go2rtc/releases/latest/download/go2rtc_linux_arm64"; \
-	elif [ "$arch" = "arm" ]; then \
-		GO2RTC_URL="https://github.com/AlexxIT/go2rtc/releases/latest/download/go2rtc_linux_arm"; \
-	else \
-		echo "Unsupported TARGETARCH: $arch" && exit 1; \
-	fi \
-	&& curl -L "$GO2RTC_URL" -o /usr/local/bin/go2rtc \
-	&& chmod +x /usr/local/bin/go2rtc
+# Install base utilities (curl for HTTP checks and ffmpeg kept for possible future use)
+RUN apk add --no-cache curl ffmpeg
 
 
 # Copy source code
