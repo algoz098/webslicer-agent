@@ -30,6 +30,9 @@ const bambuSnapshotCache = new Map();
 // Controle de falhas para snapshots das impressoras Bambu
 const bambuSnapshotFailures = new Map();
 
+// Cache para snapshots das impressoras K2 (via go2rtc)
+const k2SnapshotCache = new Map();
+
 
 // Configurações para controle de falhas de snapshot
 const MAX_CONSECUTIVE_FAILURES = 6;
@@ -250,8 +253,44 @@ async function startBambuSnapshotCapture(printer) {
 	printer.snapshotIntervalId = intervalId;
 }
 
+async function startK2SnapshotCapture(printer) {
+	// Evitar múltiplos intervals em caso de reconexão do WebSocket
+	if (printer.snapshotIntervalId) {
+		return;
+	}
+	console.log(`> Starting automatic snapshot capture for K2 printer: ${printer.name}`);
+
+	const captureSnapshot = async () => {
+		try {
+			const imageData = await captureK2SnapshotViaGo2rtc(printer);
+			k2SnapshotCache.set(printer.host, {
+				data: imageData,
+				timestamp: Date.now(),
+				printerName: printer.name
+			});
+		} catch (error) {
+			console.error(`Error capturing K2 snapshot for ${printer.name}:`, error.message || error);
+		}
+	};
+
+	// Capturar o primeiro snapshot imediatamente
+	await captureSnapshot();
+
+	// Configurar interval para capturar snapshots a cada 1000ms
+	const intervalId = setInterval(captureSnapshot, 1000);
+
+	// Armazenar o ID do interval no printer para poder limpar depois se necessário
+	printer.snapshotIntervalId = intervalId;
+}
+
+
 async function connectToCrealityPrinter(printer) {
 	return new Promise(async (resolve, reject) => {
+		// Para K2, iniciar captura automática de snapshots via go2rtc (1 FPS)
+		if (printer.type === 'k2') {
+			startK2SnapshotCapture(printer);
+		}
+
 		const url = `http://${printer.host}:7125/access/oneshot_token`
 		const token = await axios.get(url).then(e => e.data.result)
 
@@ -786,11 +825,23 @@ async function startApi({token, port}) {
 					proxy.destroy();
 				});
 			} else if (printer.type === 'k2') {
-				// K2 printer camera - snapshot via go2rtc (WebRTC tratado pelo go2rtc)
-				const imageData = await captureK2SnapshotViaGo2rtc(printer);
+				// K2 printer camera - retornar snapshot do cache (atualizado via go2rtc a cada 1s)
+				const cachedSnapshot = k2SnapshotCache.get(printer.host);
 
-				console.log(`> Returning K2 snapshot via go2rtc for ${printer.name}`);
-				res.send(imageData);
+				if (!cachedSnapshot) {
+					// Sem snapshot em memria ainda: comportamento "sem cmera", igual outras impressoras sem suporte
+					return res.status(404).send('No snapshot available for this printer');
+				}
+
+				const snapshotAge = Date.now() - cachedSnapshot.timestamp;
+
+				res.setHeader('X-Snapshot-Age-Ms', snapshotAge);
+				res.setHeader('X-Snapshot-Age-Seconds', Math.round(snapshotAge / 1000));
+				res.setHeader('X-Snapshot-Timestamp', cachedSnapshot.timestamp);
+				res.setHeader('X-Printer-Name', cachedSnapshot.printerName);
+
+				console.log(`> Returning cached K2 snapshot for ${printer.name}, age: ${Math.round(snapshotAge/1000)}s`);
+				res.send(cachedSnapshot.data);
 			} else if (isBambuPrinter(printer.type)) {
 				// Bambu printer camera - retornar snapshot do cache
 				const cachedSnapshot = bambuSnapshotCache.get(printer.host);
