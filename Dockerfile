@@ -12,7 +12,7 @@ RUN npm ci --only=production
 
 # Install go2rtc binary inside the image so that Node can gerenciar ele localmente
 ARG TARGETARCH
-RUN apk add --no-cache curl \
+RUN apk add --no-cache curl ffmpeg \
 	&& arch="${TARGETARCH:-amd64}" \
 	&& if [ "$arch" = "amd64" ]; then \
 		GO2RTC_URL="https://github.com/AlexxIT/go2rtc/releases/latest/download/go2rtc_linux_amd64"; \
