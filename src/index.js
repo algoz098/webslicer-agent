@@ -33,8 +33,10 @@ const bambuSnapshotFailures = new Map();
 // Cache para snapshots das impressoras K2 (via go2rtc)
 const k2SnapshotCache = new Map();
 
+// Controle de falhas para snapshots das impressoras K2 (via go2rtc)
+const k2SnapshotFailures = new Map();
 
-// Configurações para controle de falhas de snapshot
+// Configurações para controle de falhas de snapshot (Bambu e K2)
 const MAX_CONSECUTIVE_FAILURES = 6;
 const COOLDOWN_PERIOD_MINUTES = 3;
 
@@ -260,16 +262,77 @@ async function startK2SnapshotCapture(printer) {
 	}
 	console.log(`> Starting automatic snapshot capture for K2 printer: ${printer.name}`);
 
+	// Inicializar controle de falhas para esta impressora K2
+	if (!k2SnapshotFailures.has(printer.host)) {
+		k2SnapshotFailures.set(printer.host, {
+			count: 0,
+			lastFailTime: null,
+			isInCooldown: false,
+		});
+	}
+
 	const captureSnapshot = async () => {
+		const failureInfo = k2SnapshotFailures.get(printer.host);
+
+		// Verificar se está em período de cooldown
+		if (failureInfo.isInCooldown) {
+			const timeSinceLastFail = Date.now() - failureInfo.lastFailTime;
+			const cooldownPeriod = COOLDOWN_PERIOD_MINUTES * 60 * 1000;
+
+			if (timeSinceLastFail < cooldownPeriod) {
+				// Ainda em cooldown, não tentar capturar
+				return;
+			} else {
+				// Cooldown expirou, resetar contador de falhas
+				failureInfo.isInCooldown = false;
+				failureInfo.count = 0;
+				console.log(`> Cooldown expirado para K2 ${printer.name}, retomando capturas de snapshot`);
+			}
+		}
+
+		// Se já atingiu o máximo de falhas consecutivas, não executar mais até o cooldown
+		if (failureInfo.count >= MAX_CONSECUTIVE_FAILURES) {
+			if (!failureInfo.isInCooldown) {
+				failureInfo.isInCooldown = true;
+				failureInfo.lastFailTime = Date.now();
+				console.log(`> K2 ${printer.name}: ${MAX_CONSECUTIVE_FAILURES} falhas consecutivas detectadas. Pausando capturas por ${COOLDOWN_PERIOD_MINUTES} minutos.`);
+			}
+			return;
+		}
+
+		// Evitar concorrência de múltiplas capturas simultâneas
+		if (printer.isK2CapturingSnapshot) {
+			return;
+		}
+		printer.isK2CapturingSnapshot = true;
+
 		try {
 			const imageData = await captureK2SnapshotViaGo2rtc(printer);
 			k2SnapshotCache.set(printer.host, {
 				data: imageData,
 				timestamp: Date.now(),
-				printerName: printer.name
+				printerName: printer.name,
 			});
+
+			// Reset contador de falhas em caso de sucesso
+			failureInfo.count = 0;
+			failureInfo.isInCooldown = false;
 		} catch (error) {
-			console.error(`Error capturing K2 snapshot for ${printer.name}:`, error.message || error);
+			failureInfo.count++;
+			failureInfo.lastFailTime = Date.now();
+
+			// Só mostrar log se ainda não atingiu o limite
+			if (failureInfo.count <= MAX_CONSECUTIVE_FAILURES) {
+				console.error(`Error capturing K2 snapshot for ${printer.name} (${failureInfo.count}/${MAX_CONSECUTIVE_FAILURES}):`, error.message || error);
+			}
+
+			// Após atingir o limite, entrar em cooldown
+			if (failureInfo.count >= MAX_CONSECUTIVE_FAILURES && !failureInfo.isInCooldown) {
+				failureInfo.isInCooldown = true;
+				console.log(`> K2 ${printer.name}: ${MAX_CONSECUTIVE_FAILURES} falhas consecutivas detectadas. Pausando capturas por ${COOLDOWN_PERIOD_MINUTES} minutos.`);
+			}
+		} finally {
+			printer.isK2CapturingSnapshot = false;
 		}
 	};
 
