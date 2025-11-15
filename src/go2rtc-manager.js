@@ -1,5 +1,6 @@
 import { spawn } from 'child_process'
 import axios from 'axios'
+import fs from 'fs'
 
 /**
  * Gerencia a execucao do binario go2rtc em modo "managed".
@@ -30,26 +31,50 @@ export async function initGo2rtcIfManaged() {
 	const baseUrl = process.env.GO2RTC_BASE_URL || 'http://127.0.0.1:1984'
 	process.env.GO2RTC_BASE_URL = baseUrl
 
-	// 1) tenta iniciar via Docker (imagem master com suporte oficial a K2)
-	try {
-		await startDockerGo2rtc(baseUrl)
-		registerShutdownHooks()
-		return
-	} catch (error) {
-		console.error('> Failed to start go2rtc via Docker:', error)
+	const inDocker = isRunningInDocker()
+
+	if (inDocker) {
+		// Dentro de um container Docker, evitamos Docker-in-Docker.
+		// Aqui o contrato e: a imagem ja inclui o binario go2rtc e o ffmpeg.
+		try {
+			await startLocalGo2rtc(baseUrl)
+			registerShutdownHooks()
+			return
+		} catch (error) {
+			console.error('> Failed to start local go2rtc binary inside container:', error)
+		}
+	} else {
+		// Fora de container, podemos usar Docker para subir a imagem master
+		// (com suporte oficial a K2) e, se falhar, tentar binario local.
+		try {
+			await startDockerGo2rtc(baseUrl)
+			registerShutdownHooks()
+			return
+		} catch (error) {
+			console.error('> Failed to start go2rtc via Docker:', error)
+		}
+
+		try {
+			await startLocalGo2rtc(baseUrl)
+			registerShutdownHooks()
+			return
+		} catch (error) {
+			console.error('> Failed to start local go2rtc binary:', error)
+		}
 	}
 
-	// 2) se falhar, tenta binario local (para cenarios avancados em que o dev controla a versao)
-	try {
-		await startLocalGo2rtc(baseUrl)
-		registerShutdownHooks()
-		return
-	} catch (error) {
-		console.error('> Failed to start local go2rtc binary:', error)
-	}
-
-	// 3) se ainda assim falhar, nao iniciamos o servidor
+	// Se ainda assim falhar, nao iniciamos o servidor
 	throw new Error('Nao foi possivel iniciar go2rtc nem localmente nem via Docker. Abortando servidor.')
+}
+
+function isRunningInDocker() {
+	try {
+		if (fs.existsSync('/.dockerenv')) return true
+		const cgroup = fs.readFileSync('/proc/1/cgroup', 'utf8')
+		return cgroup.includes('docker') || cgroup.includes('kubepods')
+	} catch {
+		return false
+	}
 }
 
 async function startLocalGo2rtc(baseUrl) {
