@@ -147,7 +147,6 @@ async function captureK2SnapshotViaGo2rtc(printer) {
 async function updateRemotePrinters() {
 	if (updating) return
 	// if (!updating) return
-	console.log('> Updating remote printers')
 	updating = true
 	let promises = []
 	for (const printer of printers) {
@@ -202,12 +201,55 @@ async function connectToBambuPrinter(printer) {
 
         await client.connect(() => {
 			const data = client.getDevice();
-			let  startTime = data.printJob.startTime
-			const timeElapsed = startTime ? Math.floor((Date.now() - new Date(ParseInt(startTime)).getTime()) / 1000) : 0;
+			const rawStartTime = data.printJob.startTime;
+			let timeElapsed = 0;
+			if (rawStartTime) {
+				const ts = Number.parseInt(rawStartTime, 10);
+				if (!Number.isNaN(ts) && ts > 0) {
+					// Bambu envia gcode_start_time em segundos desde epoch
+					const startMs = ts < 10_000_000_000 ? ts * 1000 : ts;
+					timeElapsed = Math.floor((Date.now() - startMs) / 1000);
+				}
+			}
 			const printer = printers.find(p => p.host === host);
+			if (!printer) {
+				return;
+			}
+			const rawGcodeState = data.printJob.gcodeState || 'unknown';
+			const normalizedGcodeState = typeof rawGcodeState === 'string'
+				? rawGcodeState.toUpperCase()
+				: String(rawGcodeState);
+			const rawPrintStage = data.printJob.printStage;
+			const normalizedPrintStage = rawPrintStage !== undefined && rawPrintStage !== null
+				? String(rawPrintStage)
+				: undefined;
+			let mappedStatus = 'UNKNOWN';
+			const isPrintingByGcode = normalizedGcodeState === 'RUNNING' || normalizedGcodeState === 'PREPARE';
+			const isPrintingByStage = normalizedPrintStage === '2';
+			if (isPrintingByGcode || isPrintingByStage) {
+				mappedStatus = 'PRINTING';
+			} else {
+				switch (normalizedGcodeState) {
+					case 'PAUSE':
+						mappedStatus = 'PAUSED';
+						break;
+					case 'FINISH':
+						mappedStatus = 'COMPLETED';
+						break;
+					case 'FAILED':
+						mappedStatus = 'ERROR';
+						break;
+					case 'IDLE':
+						mappedStatus = 'IDLE';
+						break;
+					default:
+						mappedStatus = normalizedGcodeState || 'UNKNOWN';
+						break;
+				}
+			}
 			printer.state = {
 				online: data?.info?.online || false,
-				status: data.printJob.gcodeState || 'unknown',
+				status: mappedStatus,
 				progress: data.printJob.printPercentage,
 				file: data.printJob.subtaskName,
 				timeRemaining: data.printJob.remainingTime,
@@ -226,6 +268,8 @@ async function connectToBambuPrinter(printer) {
 				currentLayer: data.printJob.currentLayer,
 				totalLayers: data.printJob.totalLayers,
 			}
+
+
 		});
 
         await client.refresh();

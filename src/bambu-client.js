@@ -72,6 +72,7 @@ function createBambuClient(config) {
         },
         print: {
             gcodeState: 'IDLE',
+            printStage: '',
             printPercentage: 0,
             remainingTime: 0,
             subtaskName: '',
@@ -199,8 +200,8 @@ function createBambuClient(config) {
                             
                             // Enviar comandos iniciais
                             publishCommand({ info: { sequence_id: "1", command: "get_version" } });
-                            publishCommand({ pushing: { sequence_id: "2", command: "pushall" } });
-                            
+                            publishCommand({ pushing: { sequence_id: "1", command: "pushall" } });
+
                             startKeepAlive();
                             resolved = true;
                             clearTimeout(timeout);
@@ -212,11 +213,9 @@ function createBambuClient(config) {
                 mqttClient.on('message', (topic, message) => {
                     try {
                         const payload = message.toString();
-                        // console.log(`📨 Mensagem recebida: ${payload.length} bytes`);
                         const data = JSON.parse(payload);
-                        // console.log(JSON.stringify(data, null, 2));
                         updateDeviceData(data);
-                        
+
                         if (updateCallback) {
                             updateCallback('data_update');
                         }
@@ -276,7 +275,7 @@ function createBambuClient(config) {
     async function refresh() {
         if (connected) {
             try {
-                const command = { pushing: { sequence_id: "2", command: "pushall" } };
+                const command = { pushing: { sequence_id: "1", command: "pushall" } };
                 publishCommand(command);
                 // console.log('🔄 Comando de refresh enviado');
             } catch (error) {
@@ -296,9 +295,9 @@ function createBambuClient(config) {
         }
 
         try {
-            const topic = `device/${config.serial}/request`;
+            const topic = `device/${config.serial.toUpperCase()}/request`;
             const payload = JSON.stringify(command);
-            
+
             mqttClient.publish(topic, payload, (err) => {
                 if (err) {
                     console.error('❌ Erro ao enviar comando:', err);
@@ -332,6 +331,12 @@ function createBambuClient(config) {
             if (data.print) {
                 if (data.print.gcode_state) {
                     deviceData.print.gcodeState = data.print.gcode_state;
+                }
+                if (data.print.mc_print_stage !== undefined) {
+                    deviceData.print.printStage = data.print.mc_print_stage;
+                }
+                if (data.print.gcode_start_time) {
+                    deviceData.print.startTime = data.print.gcode_start_time;
                 }
                 if (data.print.mc_percent !== undefined) {
                     deviceData.print.printPercentage = data.print.mc_percent;
