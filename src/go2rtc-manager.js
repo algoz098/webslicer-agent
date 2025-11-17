@@ -237,4 +237,68 @@ function stopDockerContainer(containerId) {
 	})
 }
 
+/**
+ * Registra um stream no go2rtc via API
+ * @param {string} streamName - Nome do stream (ex: "k2_192_168_0_185")
+ * @param {string} streamSource - Source do stream (ex: "webrtc:http://192.168.0.185:8000/call/webrtc_local#format=creality")
+ * @returns {Promise<boolean>} True se registrado com sucesso
+ */
+export async function registerGo2rtcStream(streamName, streamSource) {
+	const baseUrl = process.env.GO2RTC_BASE_URL || 'http://127.0.0.1:1984'
+	const streamsUrl = `${baseUrl.replace(/\/$/, '')}/api/streams`
+
+	try {
+		// Verificar se o stream já existe
+		const existingStreams = await axios.get(streamsUrl, { timeout: 2000 })
+		if (existingStreams.data && existingStreams.data[streamName]) {
+			console.log(`> Stream ${streamName} já registrado no go2rtc`)
+			return true
+		}
+
+		// Registrar novo stream via POST com query parameters
+		// API correta: POST /api/streams?dst={streamName}&src={streamSource}
+		const registerUrl = `${streamsUrl}?dst=${encodeURIComponent(streamName)}&src=${encodeURIComponent(streamSource)}`
+
+		console.log(`> Registrando stream via POST: ${registerUrl}`)
+
+		const response = await axios.post(registerUrl, null, {
+			timeout: 10000,
+		})
+
+		console.log(`> Stream ${streamName} registrado no go2rtc com sucesso`)
+		console.log(`> Response status: ${response.status}`)
+		return true
+	} catch (error) {
+		console.error(`> Erro ao registrar stream ${streamName} no go2rtc:`)
+		console.error(`  - Message: ${error.message}`)
+		if (error.response) {
+			console.error(`  - Status: ${error.response.status}`)
+			console.error(`  - Data:`, error.response.data)
+		}
+		return false
+	}
+}
+
+/**
+ * Remove um stream do go2rtc via API
+ * @param {string} streamName - Nome do stream a remover
+ * @returns {Promise<boolean>} True se removido com sucesso
+ */
+export async function unregisterGo2rtcStream(streamName) {
+	const baseUrl = process.env.GO2RTC_BASE_URL || 'http://127.0.0.1:1984'
+	const url = `${baseUrl.replace(/\/$/, '')}/api/streams?dst=${encodeURIComponent(streamName)}`
+
+	try {
+		// DELETE para remover stream
+		await axios.delete(url, {
+			timeout: 5000,
+		})
+
+		console.log(`> Stream ${streamName} removido do go2rtc`)
+		return true
+	} catch (error) {
+		console.error(`> Erro ao remover stream ${streamName} do go2rtc:`, error.message)
+		return false
+	}
+}
 

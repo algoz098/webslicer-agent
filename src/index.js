@@ -9,7 +9,7 @@ import os from 'os'
 import FormData from 'form-data'
 import { captureBambuSnapshot } from './bambu-camera.js'
 import {createBambuClient } from './bambu-client.js'
-import { initGo2rtcIfManaged } from './go2rtc-manager.js'
+import { initGo2rtcIfManaged, registerGo2rtcStream, unregisterGo2rtcStream } from './go2rtc-manager.js'
 // const { createBambuClient } = require('./bambu-client');
 import { BambuPrinter } from 'bambu-js';
 
@@ -40,6 +40,9 @@ const k2SnapshotFailures = new Map();
 const MAX_CONSECUTIVE_FAILURES = 6;
 const COOLDOWN_PERIOD_MINUTES = 3;
 
+// Idade máxima do snapshot em cache antes de considerar indisponível (em milissegundos)
+const MAX_SNAPSHOT_AGE_MS = 10000; // 10 segundos
+
 // Função auxiliar para verificar se é impressora Bambu
 function isBambuPrinter(type) {
 	return type === 'bambu' || type === 'a1 mini 0.4' || type === 'a1 0.4';
@@ -64,23 +67,81 @@ function buildK2Go2rtcSource(ip) {
 	return `webrtc:http://${ip}:8000/call/webrtc_local#format=creality`;
 }
 
+// Gera nome de stream único para a impressora K2
+function getK2StreamName(printer) {
+	// Sanitizar o IP para usar como nome de stream (substituir . por _)
+	const sanitizedIp = printer.host.replace(/\./g, '_');
+	return `k2_${sanitizedIp}`;
+}
+
 async function captureK2SnapshotViaGo2rtc(printer) {
 	const baseUrl = getGo2rtcBaseUrl();
-	const src = buildK2Go2rtcSource(printer.host);
-	const url = `${baseUrl}/api/frame.jpeg?src=${encodeURIComponent(src)}`;
 
-	console.log(`> Requesting K2 snapshot via go2rtc for ${printer.name} (${printer.host})`);
+	// Verificar se o stream está registrado
+	const streamName = getK2StreamName(printer);
+	const useRegisteredStream = printer.k2StreamRegistered === true;
 
-	const response = await axios.get(url, {
-		responseType: 'arraybuffer',
-		timeout: 8000,
-	});
+	let url;
+	let timeout;
 
-	if (response.status !== 200) {
-		throw new Error(`go2rtc respondeu status ${response.status}`);
+	if (useRegisteredStream) {
+		// Usar stream registrado (rápido)
+		url = `${baseUrl}/api/frame.jpeg?src=${encodeURIComponent(streamName)}`;
+		timeout = 5000;
+	} else {
+		// Usar source dinâmico (lento mas funciona)
+		const dynamicSource = buildK2Go2rtcSource(printer.host);
+		url = `${baseUrl}/api/frame.jpeg?src=${encodeURIComponent(dynamicSource)}`;
+		timeout = 15000;
 	}
 
-	return Buffer.from(response.data);
+	try {
+		const response = await axios.get(url, {
+			responseType: 'arraybuffer',
+			timeout: timeout,
+			maxRedirects: 0,
+			validateStatus: (status) => status === 200,
+		});
+
+		if (!response.data || response.data.byteLength === 0) {
+			throw new Error('go2rtc retornou resposta vazia');
+		}
+
+		return Buffer.from(response.data);
+	} catch (error) {
+		// Se falhar com stream registrado, tentar com source dinâmico como fallback
+		if (useRegisteredStream && (error.response?.status === 404 || error.response?.status === 500)) {
+			console.warn(`> Stream ${streamName} falhou, usando source dinâmico como fallback...`);
+			printer.k2StreamRegistered = false; // Marcar como não registrado para próximas tentativas
+
+			const dynamicSource = buildK2Go2rtcSource(printer.host);
+			const fallbackUrl = `${baseUrl}/api/frame.jpeg?src=${encodeURIComponent(dynamicSource)}`;
+
+			const retryResponse = await axios.get(fallbackUrl, {
+				responseType: 'arraybuffer',
+				timeout: 15000, // Timeout maior para handshake WebRTC
+				maxRedirects: 0,
+				validateStatus: (status) => status === 200,
+			});
+
+			if (!retryResponse.data || retryResponse.data.byteLength === 0) {
+				throw new Error('go2rtc retornou resposta vazia (fallback)');
+			}
+
+			return Buffer.from(retryResponse.data);
+		}
+
+		// Melhorar mensagens de erro para diagnóstico
+		if (error.code === 'ECONNRESET') {
+			throw new Error(`Conexão resetada - WebRTC handshake pode ter falhado`);
+		} else if (error.code === 'ETIMEDOUT' || error.code === 'ECONNABORTED') {
+			throw new Error(`Timeout ao capturar snapshot - K2 pode estar offline`);
+		} else if (error.response) {
+			throw new Error(`go2rtc respondeu status ${error.response.status}: ${error.response.statusText}`);
+		} else {
+			throw new Error(`Erro ao capturar snapshot: ${error.message}`);
+		}
+	}
 }
 
 async function updateRemotePrinters() {
@@ -176,6 +237,10 @@ async function connectToBambuPrinter(printer) {
 }
 
 async function startBambuSnapshotCapture(printer) {
+	// Evitar múltiplos timeouts em caso de reconexão
+	if (printer.snapshotTimeoutId) {
+		return;
+	}
 	console.log(`> Starting automatic snapshot capture for Bambu printer: ${printer.name}`);
 
 	// Inicializar controle de falhas para esta impressora
@@ -245,22 +310,42 @@ async function startBambuSnapshotCapture(printer) {
 		}
 	};
 
-	// Capturar o primeiro snapshot imediatamente
-	await captureSnapshot();
+	// Função recursiva para agendar próxima captura após a anterior terminar
+	const scheduleNextCapture = async () => {
+		await captureSnapshot();
+		// Agendar próxima captura após 1 segundo
+		printer.snapshotTimeoutId = setTimeout(scheduleNextCapture, 1000);
+	};
 
-	// Configurar interval para capturar snapshots a cada 1000ms
-	const intervalId = setInterval(captureSnapshot, 1000);
-
-	// Armazenar o ID do interval no printer para poder limpar depois se necessário
-	printer.snapshotIntervalId = intervalId;
+	// Iniciar o ciclo de capturas
+	scheduleNextCapture();
 }
 
 async function startK2SnapshotCapture(printer) {
-	// Evitar múltiplos intervals em caso de reconexão do WebSocket
-	if (printer.snapshotIntervalId) {
+	// Evitar múltiplos timeouts em caso de reconexão do WebSocket
+	if (printer.snapshotTimeoutId) {
 		return;
 	}
 	console.log(`> Starting automatic snapshot capture for K2 printer: ${printer.name}`);
+
+	// Registrar stream no go2rtc para manter conexão WebRTC ativa
+	const streamName = getK2StreamName(printer);
+	const streamSource = buildK2Go2rtcSource(printer.host);
+
+	console.log(`> Tentando registrar stream no go2rtc:`);
+	console.log(`  - Nome: ${streamName}`);
+	console.log(`  - Source: ${streamSource}`);
+
+	const registered = await registerGo2rtcStream(streamName, streamSource);
+	if (!registered) {
+		console.error(`> ⚠️  Falha ao registrar stream ${streamName} no go2rtc.`);
+		console.error(`> Snapshots usarão source dinâmico (mais lento, pode ter ECONNRESET)`);
+		printer.k2StreamRegistered = false;
+	} else {
+		console.log(`> ✅ Stream ${streamName} registrado com sucesso!`);
+		console.log(`> WebRTC ficará ativo permanentemente - snapshots serão rápidos`);
+		printer.k2StreamRegistered = true;
+	}
 
 	// Inicializar controle de falhas para esta impressora K2
 	if (!k2SnapshotFailures.has(printer.host)) {
@@ -283,7 +368,7 @@ async function startK2SnapshotCapture(printer) {
 				// Ainda em cooldown, não tentar capturar
 				return;
 			} else {
-				// Cooldown expirou, resetar contador de falhas
+				// Cooldown expirado, resetar contador de falhas
 				failureInfo.isInCooldown = false;
 				failureInfo.count = 0;
 				console.log(`> Cooldown expirado para K2 ${printer.name}, retomando capturas de snapshot`);
@@ -302,6 +387,7 @@ async function startK2SnapshotCapture(printer) {
 
 		// Evitar concorrência de múltiplas capturas simultâneas
 		if (printer.isK2CapturingSnapshot) {
+			console.log(`> K2 ${printer.name}: Captura anterior ainda em andamento, pulando...`);
 			return;
 		}
 		printer.isK2CapturingSnapshot = true;
@@ -315,15 +401,19 @@ async function startK2SnapshotCapture(printer) {
 			});
 
 			// Reset contador de falhas em caso de sucesso
+			if (failureInfo.count > 0) {
+				console.log(`> K2 ${printer.name}: Snapshot capturado com sucesso após ${failureInfo.count} falha(s)`);
+			}
 			failureInfo.count = 0;
 			failureInfo.isInCooldown = false;
+			failureInfo.lastSuccessTime = Date.now();
 		} catch (error) {
 			failureInfo.count++;
 			failureInfo.lastFailTime = Date.now();
 
-			// Só mostrar log se ainda não atingiu o limite
+			// Só mostrar log detalhado se ainda não atingiu o limite
 			if (failureInfo.count <= MAX_CONSECUTIVE_FAILURES) {
-				console.error(`Error capturing K2 snapshot for ${printer.name} (${failureInfo.count}/${MAX_CONSECUTIVE_FAILURES}):`, error.message || error);
+				console.error(`Error capturing K2 snapshot for ${printer.name} (${failureInfo.count}/${MAX_CONSECUTIVE_FAILURES}):`, error.message);
 			}
 
 			// Após atingir o limite, entrar em cooldown
@@ -336,14 +426,32 @@ async function startK2SnapshotCapture(printer) {
 		}
 	};
 
-	// Capturar o primeiro snapshot imediatamente
-	await captureSnapshot();
+	// Função recursiva para agendar próxima captura após a anterior terminar
+	const scheduleNextCapture = async () => {
+		await captureSnapshot();
 
-	// Configurar interval para capturar snapshots a cada 1000ms
-	const intervalId = setInterval(captureSnapshot, 1000);
+		const failureInfo = k2SnapshotFailures.get(printer.host);
 
-	// Armazenar o ID do interval no printer para poder limpar depois se necessário
-	printer.snapshotIntervalId = intervalId;
+		// Intervalo adaptativo baseado em falhas:
+		// - 0 falhas: 1 segundo (normal)
+		// - 1-2 falhas: 3 segundos (dar tempo para K2/go2rtc se recuperarem)
+		// - 3-5 falhas: 5 segundos (reduzir carga)
+		// - Em cooldown: 10 segundos (apenas verificar se cooldown expirou)
+		let nextInterval = 1000;
+
+		if (failureInfo.isInCooldown) {
+			nextInterval = 10000; // 10 segundos durante cooldown
+		} else if (failureInfo.count >= 3) {
+			nextInterval = 5000; // 5 segundos após 3+ falhas
+		} else if (failureInfo.count >= 1) {
+			nextInterval = 3000; // 3 segundos após 1-2 falhas
+		}
+
+		printer.snapshotTimeoutId = setTimeout(scheduleNextCapture, nextInterval);
+	};
+
+	// Iniciar o ciclo de capturas
+	scheduleNextCapture();
 }
 
 
@@ -379,9 +487,13 @@ async function connectToCrealityPrinter(printer) {
 					(data.result.status.print_stats.print_duration / data.result.status.print_stats.total_duration * 100) :
 					(printer.state?.progress ?? 0)), // Fallback para cálculo manual ou valor anterior
 			file: data.result.status.print_stats.filename || printer.state?.file || undefined,
-			timeRemaining: data.result.status.print_stats.state === 'PRINTING' ?
-				(data.result.status.print_stats.total_duration - data.result.status.print_stats.print_duration) :
-				(printer.state?.timeRemaining ?? undefined), // Manter tempo restante anterior
+			timeRemaining: data.result.status.print_stats.state === 'PRINTING' &&
+				data.result.status.print_stats.total_duration &&
+				data.result.status.print_stats.print_duration
+					? Math.round(
+						(data.result.status.print_stats.total_duration - data.result.status.print_stats.print_duration) / 60
+					)
+					: (printer.state?.timeRemaining ?? undefined), // Manter tempo restante anterior
 			timeElapsed: data.result.status.print_stats.print_duration || 0,
 			hotendTemp: data.result.status.extruder?.temperature || undefined,
 			bedTemp: data.result.status.heater_bed?.temperature || undefined,
@@ -601,7 +713,7 @@ async function connectToCrealityPrinter(printer) {
 					if (!status.virtual_sdcard || status.virtual_sdcard.progress === undefined) {
 						printer.state.progress = (printStats.print_duration / printStats.total_duration * 100);
 					}
-					printer.state.timeRemaining = printStats.total_duration - printStats.print_duration;
+					printer.state.timeRemaining = Math.round((printStats.total_duration - printStats.print_duration) / 60);
 				} else if (printStats.state !== 'PRINTING') {
 					// Quando não está imprimindo, manter o último valor de progresso e tempo restante
 					// Não resetar para undefined/0 desnecessariamente
@@ -898,6 +1010,12 @@ async function startApi({token, port}) {
 
 				const snapshotAge = Date.now() - cachedSnapshot.timestamp;
 
+				// Se o snapshot for mais velho que 10 segundos, considerar como indisponível
+				if (snapshotAge > MAX_SNAPSHOT_AGE_MS) {
+					console.log(`> K2 snapshot too old for ${printer.name}: ${Math.round(snapshotAge/1000)}s (max: ${MAX_SNAPSHOT_AGE_MS/1000}s)`);
+					return res.status(404).send('Snapshot too old - camera may be offline');
+				}
+
 				res.setHeader('X-Snapshot-Age-Ms', snapshotAge);
 				res.setHeader('X-Snapshot-Age-Seconds', Math.round(snapshotAge / 1000));
 				res.setHeader('X-Snapshot-Timestamp', cachedSnapshot.timestamp);
@@ -914,6 +1032,12 @@ async function startApi({token, port}) {
 				}
 
 				const snapshotAge = Date.now() - cachedSnapshot.timestamp;
+
+				// Se o snapshot for mais velho que 10 segundos, considerar como indisponível
+				if (snapshotAge > MAX_SNAPSHOT_AGE_MS) {
+					console.log(`> Bambu snapshot too old for ${printer.name}: ${Math.round(snapshotAge/1000)}s (max: ${MAX_SNAPSHOT_AGE_MS/1000}s)`);
+					return res.status(404).send('Snapshot too old - camera may be offline');
+				}
 
 				// Adicionar header com a idade do snapshot
 				res.setHeader('X-Snapshot-Age-Ms', snapshotAge);
