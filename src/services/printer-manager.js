@@ -21,7 +21,7 @@ let syncIntervalId = null
  * @param {*} value - Valor a verificar
  * @returns {boolean}
  */
-function isValidNumber(value) {
+export function isValidNumber(value) {
     return typeof value === 'number' && Number.isFinite(value)
 }
 
@@ -32,7 +32,7 @@ function isValidNumber(value) {
  * @param {Object} state - Estado da impressora
  * @returns {Object|null} Estado sanitizado ou null se vazio
  */
-function sanitizeStateForApi(state) {
+export function sanitizeStateForApi(state) {
     if (!state) return null
 
     const result = {
