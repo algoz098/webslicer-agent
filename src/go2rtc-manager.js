@@ -209,18 +209,23 @@ function registerShutdownHooks() {
 async function waitForGo2rtcReady(baseUrl, timeoutMs = 10000) {
 	const start = Date.now()
 	const endpoint = `${baseUrl.replace(/\/$/, '')}/api/streams`
+	const maxAttempts = Math.ceil(timeoutMs / 500) + 1
+	let attempts = 0
 
-	while (true) {
+	while (attempts < maxAttempts) {
+		attempts++
 		try {
 			await axios.get(endpoint, { timeout: 2000 })
 			return
 		} catch (error) {
 			if (Date.now() - start > timeoutMs) {
-				throw new Error(`go2rtc did not become ready at ${endpoint} within ${timeoutMs}ms`)
+				throw new Error(`go2rtc did not become ready at ${endpoint} within ${timeoutMs}ms after ${attempts} attempts`)
 			}
 			await delay(500)
 		}
 	}
+
+	throw new Error(`go2rtc did not become ready at ${endpoint} after ${maxAttempts} attempts`)
 }
 
 function delay(ms) {

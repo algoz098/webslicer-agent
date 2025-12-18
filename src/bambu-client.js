@@ -7,10 +7,7 @@
  * Data: 27 de julho de 2025
  */
 
-import { strict } from 'assert';
 import mqtt  from 'mqtt'
-// import fs  from 'fs'
-// import tls  from 'tls'
 import net  from 'net'
 
 
@@ -35,12 +32,14 @@ function createBambuClient(config) {
         throw new Error('Número de série é obrigatório');
     }
 
-    // Aceitar A1, A1MINI e variações
-    const validTypes = ['A1', 'A1MINI', 'a1', 'a1 mini 0.4', 'a1 0.4', 'a1mini', 'A10.4', 'A1MINI0.4'];
-    const normalizedType = config.deviceType?.toUpperCase().replace(/\s+/g, '');
+    // Aceitar A1, A1MINI e variações - normalizar para uppercase sem espaços
+    const normalizedType = config.deviceType?.toUpperCase().replace(/\s+/g, '').replace(/\./g, '') || '';
 
-    if (!validTypes.includes(normalizedType)) {
-        throw new Error('Tipo de dispositivo deve ser A1 ou A1MINI');
+    // Tipos válidos após normalização (todos em uppercase sem espaços)
+    const validNormalizedTypes = ['A1', 'A1MINI', 'A1MINI04', 'A104'];
+
+    if (!validNormalizedTypes.includes(normalizedType)) {
+        throw new Error(`Tipo de dispositivo inválido: ${config.deviceType}. Deve ser A1 ou A1MINI`);
     }
 
     // Normalizar para A1 ou A1MINI
@@ -230,6 +229,11 @@ function createBambuClient(config) {
                         connected = false;
                         resolved = true;
                         clearTimeout(timeout);
+                        // Limpar keepAliveInterval se estiver ativo
+                        if (keepAliveInterval) {
+                            clearInterval(keepAliveInterval);
+                            keepAliveInterval = null;
+                        }
                         resolve(false);
                     }
                 });
@@ -237,6 +241,11 @@ function createBambuClient(config) {
                 mqttClient.on('close', () => {
                     connected = false;
                     deviceData.info.online = false;
+                    // Limpar keepAliveInterval quando a conexao fechar
+                    if (keepAliveInterval) {
+                        clearInterval(keepAliveInterval);
+                        keepAliveInterval = null;
+                    }
                     // console.log('🔌 Desconectado do MQTT');
                 });
             });
@@ -252,20 +261,25 @@ function createBambuClient(config) {
      */
     function disconnect() {
         // console.log('🔌 Desconectando...');
-        
+
         connected = false;
         deviceData.info.online = false;
-        
+
         if (keepAliveInterval) {
             clearInterval(keepAliveInterval);
             keepAliveInterval = null;
         }
-        
+
         if (mqttClient) {
-            mqttClient.end(true); // Forçar desconexão
+            // Remover todos os listeners antes de desconectar para evitar memory leaks
+            mqttClient.removeAllListeners('connect');
+            mqttClient.removeAllListeners('message');
+            mqttClient.removeAllListeners('error');
+            mqttClient.removeAllListeners('close');
+            mqttClient.end(true); // Forcar desconexao
             mqttClient = null;
         }
-        
+
         // console.log('✅ Desconectado');
     }
 
@@ -453,6 +467,28 @@ function createBambuClient(config) {
         return connected;
     }
 
+    /**
+     * Envia um comando para a impressora
+     * @param {Object} command - Comando a ser enviado
+     */
+    function sendCommand(command) {
+        if (!connected || !mqttClient) {
+            console.warn('⚠️ Não conectado - não é possível enviar comando');
+            return false;
+        }
+
+        try {
+            // Se o comando já tem a estrutura correta, usar diretamente
+            // Caso contrário, envolver no formato esperado
+            const payload = command.print ? command : { print: command };
+            publishCommand(payload);
+            return true;
+        } catch (error) {
+            console.error('❌ Erro ao enviar comando:', error);
+            return false;
+        }
+    }
+
     // API pública
     return {
         tryConnection,
@@ -460,7 +496,8 @@ function createBambuClient(config) {
         disconnect,
         refresh,
         getDevice,
-        isConnected
+        isConnected,
+        sendCommand
     };
 }
 

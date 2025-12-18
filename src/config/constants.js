@@ -1,0 +1,71 @@
+/**
+ * Constantes e configuracoes do sistema
+ */
+
+// Configuracoes de API remota
+export const API_CONFIG = {
+    HOST: process.env.HOST || 'https://3d-api.arcode.online',
+    USER: 'system@arcode.online',
+    PASSWORD: process.env.PASSWORD || '@83421!artur',
+}
+
+// Configuracoes de reconexao
+export const RECONNECT = {
+    MAX_ATTEMPTS: 10,
+    BASE_DELAY_MS: 5000,
+    MAX_DELAY_MS: 300000, // 5 minutos
+}
+
+// Configuracoes de snapshot
+export const SNAPSHOT = {
+    MAX_CONSECUTIVE_FAILURES: 6,
+    COOLDOWN_PERIOD_MINUTES: 3,
+    MAX_AGE_MS: 10000, // 10 segundos
+    CAPTURE_INTERVAL_MS: 1000,
+}
+
+// Timeouts para operacoes
+export const TIMEOUTS = {
+    DOWNLOAD_MS: 5 * 60 * 1000, // 5 minutos
+    UPLOAD_MS: 10 * 60 * 1000, // 10 minutos
+    SLICE_MS: 30 * 60 * 1000, // 30 minutos
+    GCODE_MS: 5 * 60 * 1000, // 5 minutos
+    CAMERA_MS: 30000, // 30 segundos
+    HTTP_REQUEST_MS: 10000, // 10 segundos
+    AUTH_MS: 30000, // 30 segundos
+}
+
+// Intervalos de sincronizacao
+export const SYNC = {
+    REMOTE_PRINTERS_INTERVAL_MS: 3000, // 3 segundos
+}
+
+// Tipos de impressoras
+export const PRINTER_TYPES = {
+    BAMBU: 'bambu',
+    A1_MINI: 'a1 mini 0.4',
+    A1: 'a1 0.4',
+    K1: 'k1',
+    K2: 'k2',
+}
+
+/**
+ * Verifica se o tipo e de impressora Bambu
+ * @param {string} type - Tipo da impressora
+ * @returns {boolean}
+ */
+export function isBambuPrinter(type) {
+    return type === PRINTER_TYPES.BAMBU ||
+           type === PRINTER_TYPES.A1_MINI ||
+           type === PRINTER_TYPES.A1
+}
+
+/**
+ * Verifica se o tipo e de impressora Creality
+ * @param {string} type - Tipo da impressora
+ * @returns {boolean}
+ */
+export function isCrealityPrinter(type) {
+    return type === PRINTER_TYPES.K1 || type === PRINTER_TYPES.K2
+}
+
