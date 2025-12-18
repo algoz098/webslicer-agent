@@ -3,10 +3,11 @@
  * Coordena conexoes e sincronizacao de estado
  */
 
-import { isBambuPrinter, isCrealityPrinter, SYNC, SNAPSHOT } from '../config/constants.js'
+import { isBambuPrinter, isCrealityKlipperPrinter, isK1NativePrinter, SYNC, SNAPSHOT } from '../config/constants.js'
 import { connectToBambuPrinter, disconnectBambuPrinter } from '../printers/bambu/bambu-connection.js'
 import { getBambuSnapshot } from '../printers/bambu/bambu-snapshot.js'
 import { connectToCrealityPrinter, disconnectCrealityPrinter } from '../printers/creality/creality-connection.js'
+import { connectToK1Native, disconnectK1Native } from '../printers/creality/k1-native-connection.js'
 import { getK2Snapshot } from '../printers/creality/creality-snapshot.js'
 import { remoteApi } from './remote-api.js'
 
@@ -41,9 +42,13 @@ export async function initializePrinters(printersList) {
     console.log('> connecting to printers...')
 
     for (const printer of printers) {
-        if (isCrealityPrinter(printer.type)) {
+        if (isK1NativePrinter(printer.type)) {
+            connectToK1Native(printer).catch(error => {
+                console.error(`> Failed to connect to K1 ${printer.name} (${printer.host}):`, error.message)
+            })
+        } else if (isCrealityKlipperPrinter(printer.type)) {
             connectToCrealityPrinter(printer).catch(error => {
-                console.error(`> Failed to connect to Creality printer ${printer.name} (${printer.host}):`, error.message)
+                console.error(`> Failed to connect to Creality Klipper ${printer.name} (${printer.host}):`, error.message)
             })
         }
 
@@ -109,7 +114,9 @@ export function stopPrinterSync() {
  */
 export function disconnectAllPrinters() {
     for (const printer of printers) {
-        if (isCrealityPrinter(printer.type)) {
+        if (isK1NativePrinter(printer.type)) {
+            disconnectK1Native(printer)
+        } else if (isCrealityKlipperPrinter(printer.type)) {
             disconnectCrealityPrinter(printer)
         }
         if (isBambuPrinter(printer.type)) {

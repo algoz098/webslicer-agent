@@ -55,7 +55,8 @@ export const PRINTER_TYPES = {
     BAMBU: 'bambu',
     A1_MINI: 'a1 mini 0.4',
     A1: 'a1 0.4',
-    K1: 'k1',
+    K1: 'k1',           // K1 nativo (sem Klipper) - padrao
+    K1_KLIPPER: 'k1-klipper', // K1 com Klipper/Moonraker
     K2: 'k2',
 }
 
@@ -71,11 +72,20 @@ export function isBambuPrinter(type) {
 }
 
 /**
- * Verifica se o tipo e de impressora Creality
+ * Verifica se o tipo e de impressora Creality com Klipper/Moonraker
  * @param {string} type - Tipo da impressora
  * @returns {boolean}
  */
-export function isCrealityPrinter(type) {
-    return type === PRINTER_TYPES.K1 || type === PRINTER_TYPES.K2
+export function isCrealityKlipperPrinter(type) {
+    return type === PRINTER_TYPES.K1_KLIPPER || type === PRINTER_TYPES.K2
+}
+
+/**
+ * Verifica se o tipo e de impressora K1 nativa (sem Klipper) - padrao
+ * @param {string} type - Tipo da impressora
+ * @returns {boolean}
+ */
+export function isK1NativePrinter(type) {
+    return type === PRINTER_TYPES.K1
 }
 

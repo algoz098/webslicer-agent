@@ -5,14 +5,16 @@
 import { Router } from 'express'
 import { BambuPrinter } from 'bambu-js'
 import { getPrinterByHost, getPrinters } from '../../services/printer-manager.js'
-import { isBambuPrinter } from '../../config/constants.js'
+import { isBambuPrinter, isK1NativePrinter, isCrealityKlipperPrinter } from '../../config/constants.js'
 import {
     fetchMediaInfo,
     createTempFilePath,
     downloadMedia,
     deleteTempFile,
     uploadToCrealityPrinter,
+    uploadToK1Native,
 } from '../../services/file-service.js'
+import { startK1NativePrint } from '../../printers/creality/k1-native-connection.js'
 
 const router = Router()
 
@@ -46,9 +48,9 @@ router.get('/gcode/:mediaId/:printerHost', async (req, res) => {
     const is3mf = fileName.endsWith('.3mf')
 
     // Validar tipo de arquivo
-    if (printer.type === 'k1' || printer.type === 'k2') {
+    if (isK1NativePrinter(printer.type) || isCrealityKlipperPrinter(printer.type)) {
         if (!isGcode) {
-            return res.status(400).send('Invalid media type: K1/K2 printers require .gcode files')
+            return res.status(400).send('Invalid media type: Creality printers require .gcode files')
         }
     } else if (isBambuPrinter(printer.type)) {
         if (!is3mf) {
@@ -64,7 +66,9 @@ router.get('/gcode/:mediaId/:printerHost', async (req, res) => {
         await downloadMedia(mediaId, tempFilePath)
         console.log('> media data:', mediaInfo)
 
-        if (printer.type === 'k1' || printer.type === 'k2') {
+        if (isK1NativePrinter(printer.type)) {
+            await handleK1NativePrint(printer, mediaInfo, tempFilePath, res)
+        } else if (isCrealityKlipperPrinter(printer.type)) {
             await handleCrealityPrint(printer, mediaInfo, tempFilePath, res)
         } else {
             await handleBambuPrint(printer, tempFilePath, res)
@@ -77,7 +81,30 @@ router.get('/gcode/:mediaId/:printerHost', async (req, res) => {
 })
 
 /**
- * Processa impressao em impressora Creality
+ * Processa impressao em impressora K1 nativa (sem Klipper)
+ */
+async function handleK1NativePrint(printer, mediaInfo, tempFilePath, res) {
+    try {
+        const uploadRes = await uploadToK1Native(printer.host, tempFilePath, mediaInfo.name)
+        console.log('> Response from K1 native:', uploadRes)
+
+        if (!printer.ws) {
+            deleteTempFile(tempFilePath)
+            return res.status(500).send('WebSocket not connected to printer')
+        }
+
+        await startK1NativePrint(printer, mediaInfo.name)
+        deleteTempFile(tempFilePath)
+        return res.status(200).send({ success: true, message: 'print start requested', data: uploadRes })
+    } catch (error) {
+        console.error('Error uploading to K1 native:', error)
+        deleteTempFile(tempFilePath)
+        return res.status(500).send('Error uploading file to printer')
+    }
+}
+
+/**
+ * Processa impressao em impressora Creality (com Klipper)
  */
 async function handleCrealityPrint(printer, mediaInfo, tempFilePath, res) {
     try {

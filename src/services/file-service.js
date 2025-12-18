@@ -171,3 +171,32 @@ export async function proxyGcodeDownload(slicerUrl, name) {
     })
 }
 
+/**
+ * Faz upload de arquivo para K1 via API nativa (sem Klipper)
+ * Usa POST /upload/{filename} na porta 80
+ * @param {string} printerHost - IP da impressora
+ * @param {string} filePath - Caminho do arquivo
+ * @param {string} fileName - Nome do arquivo
+ * @returns {Promise<Object>}
+ */
+export async function uploadToK1Native(printerHost, filePath, fileName) {
+    const fileBuffer = fs.readFileSync(filePath)
+    const formData = new FormData()
+    formData.append('file', fileBuffer, { filename: fileName })
+
+    const encodedFileName = encodeURIComponent(fileName)
+    const uploadUrl = `http://${printerHost}/upload/${encodedFileName}`
+
+    console.log(`> Uploading GCODE to K1 native: ${fileName}`)
+
+    const response = await axios.post(uploadUrl, formData, {
+        headers: {
+            ...formData.getHeaders(),
+        },
+        timeout: TIMEOUTS.UPLOAD_MS,
+    })
+
+    console.log(`> G-code uploaded to K1 native at ${printerHost}`)
+    return response.data
+}
+
