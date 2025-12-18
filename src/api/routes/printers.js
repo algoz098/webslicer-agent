@@ -5,7 +5,7 @@
 import { Router } from 'express'
 import http from 'http'
 import { getPrinters, getPrinterByHost, getPrinterSnapshot, isSnapshotValid } from '../../services/printer-manager.js'
-import { isBambuPrinter, TIMEOUTS } from '../../config/constants.js'
+import { isBambuPrinter, isK1NativePrinter, isCrealityKlipperPrinter, TIMEOUTS } from '../../config/constants.js'
 import { cameraHttpAgent } from '../../utils/http-agents.js'
 
 const router = Router()
@@ -70,6 +70,9 @@ router.post('/execute', (req, res) => {
     console.log('>> parameters:', parameters)
 
     if (isBambuPrinter(printer.type)) {
+        if (!printer.connection) {
+            return res.status(503).send('Printer not connected')
+        }
         try {
             const commandData = {
                 [command]: {
@@ -78,7 +81,7 @@ router.post('/execute', (req, res) => {
                     ...parameters,
                 },
             }
-            printer.connection?.sendCommand(commandData)
+            printer.connection.sendCommand(commandData)
             return res.send('ok')
         } catch (error) {
             console.error('Error sending command:', error)
@@ -86,8 +89,11 @@ router.post('/execute', (req, res) => {
         }
     }
 
-    if (printer.type === 'k1' || printer.type === 'k2') {
-        printer.ws?.send(JSON.stringify({
+    if (isK1NativePrinter(printer.type) || isCrealityKlipperPrinter(printer.type)) {
+        if (!printer.ws) {
+            return res.status(503).send('Printer WebSocket not connected')
+        }
+        printer.ws.send(JSON.stringify({
             method: command,
             params: parameters,
             jsonrpc: '2.0',
@@ -96,7 +102,7 @@ router.post('/execute', (req, res) => {
         return res.send('ok')
     }
 
-    res.send('ok')
+    return res.status(400).send('Unsupported printer type')
 })
 
 /**
@@ -124,8 +130,8 @@ router.get('/camera', async (req, res) => {
     res.setHeader('Access-Control-Allow-Credentials', 'true')
 
     try {
-        if (printer.type === 'k1') {
-            // K1 via HTTP MJPEG com agent reutilizavel
+        if (isK1NativePrinter(printer.type) || (isCrealityKlipperPrinter(printer.type) && printer.type !== 'k2')) {
+            // K1 nativo e K1 Klipper via HTTP MJPEG com agent reutilizavel
             const url = `http://${printer.host}:8080/?action=snapshot&timestamp=${Date.now()}`
             const proxy = http.get(url, {
                 agent: cameraHttpAgent,

@@ -11,7 +11,7 @@ const STATUS_MAP = {
     0: 'STANDBY',
     1: 'PRINTING',
     2: 'PAUSED',
-    3: 'COMPLETE',
+    3: 'COMPLETED',
     4: 'ERROR',
     5: 'CANCELLED',
 }

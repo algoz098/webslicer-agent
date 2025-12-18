@@ -191,18 +191,10 @@ function registerShutdownHooks() {
 		}
 	}
 
+	// Apenas registrar no evento 'exit' para nao conflitar com handlers em index.js
+	// Os sinais SIGINT e SIGTERM sao tratados em index.js que chama process.exit()
 	process.on('exit', () => {
 		stop().catch(() => {})
-	})
-
-	process.on('SIGINT', () => {
-		stop()
-			.finally(() => process.exit(0))
-	})
-
-	process.on('SIGTERM', () => {
-		stop()
-			.finally(() => process.exit(0))
 	})
 }
 

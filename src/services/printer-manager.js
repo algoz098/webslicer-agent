@@ -17,6 +17,52 @@ let updating = false
 let syncIntervalId = null
 
 /**
+ * Verifica se um valor e um numero finito valido
+ * @param {*} value - Valor a verificar
+ * @returns {boolean}
+ */
+function isValidNumber(value) {
+    return typeof value === 'number' && Number.isFinite(value)
+}
+
+/**
+ * Sanitiza o estado da impressora para envio a API remota
+ * Remove campos numericos invalidos (undefined, NaN, Infinity)
+ * A API requer que campos numericos sejam numeros, nao aceita null
+ * @param {Object} state - Estado da impressora
+ * @returns {Object|null} Estado sanitizado ou null se vazio
+ */
+function sanitizeStateForApi(state) {
+    if (!state) return null
+
+    const result = {
+        online: state.online ?? false,
+        status: state.status ?? 'UNKNOWN',
+    }
+
+    // Campos opcionais de string
+    if (state.file) result.file = state.file
+
+    // Campos numericos - so incluir se forem numeros validos
+    if (isValidNumber(state.progress)) result.progress = state.progress
+    if (isValidNumber(state.timeRemaining)) result.timeRemaining = state.timeRemaining
+    if (isValidNumber(state.timeElapsed)) result.timeElapsed = state.timeElapsed
+    if (isValidNumber(state.hotendTemp)) result.hotendTemp = state.hotendTemp
+    if (isValidNumber(state.bedTemp)) result.bedTemp = state.bedTemp
+    if (isValidNumber(state.hotendTempTarget)) result.hotendTempTarget = state.hotendTempTarget
+    if (isValidNumber(state.bedTempTarget)) result.bedTempTarget = state.bedTempTarget
+    if (isValidNumber(state.chamberTemp)) result.chamberTemp = state.chamberTemp
+    if (isValidNumber(state.chamberTempTarget)) result.chamberTempTarget = state.chamberTempTarget
+    if (isValidNumber(state.currentLayer)) result.currentLayer = state.currentLayer
+    if (isValidNumber(state.totalLayers)) result.totalLayers = state.totalLayers
+    if (isValidNumber(state.fanSpeed)) result.fanSpeed = state.fanSpeed
+    if (isValidNumber(state.fanHeatSpeed)) result.fanHeatSpeed = state.fanHeatSpeed
+    if (isValidNumber(state.filamentUsed)) result.filamentUsed = state.filamentUsed
+
+    return result
+}
+
+/**
  * Obtem a lista de impressoras
  * @returns {Array}
  */
@@ -69,26 +115,30 @@ async function updateRemotePrinters() {
 
     updating = true
 
-    const promises = printers.map(printer =>
-        remoteApi('PATCH', `printers/${printer._id}`, null, {
-            data: printer.state,
-            state: printer.state,
-            meta: printer.meta,
-        }).catch(error => {
-            console.log('--- error updating state of printer ----')
-            console.log(JSON.stringify(printer.state, null, 2))
-            console.log('>>>> ', printer.name)
-            if (error.response?.data) {
-                console.error(JSON.stringify(error.response.data, null, 2))
-            } else {
-                console.error(error.message || error)
-            }
-            console.log('---- ')
+    try {
+        const promises = printers.map(printer => {
+            const sanitizedState = sanitizeStateForApi(printer.state)
+            return remoteApi('PATCH', `printers/${printer._id}`, null, {
+                data: sanitizedState,
+                state: sanitizedState,
+                meta: printer.meta,
+            }).catch(error => {
+                console.log('--- error updating state of printer ----')
+                console.log(JSON.stringify(printer.state, null, 2))
+                console.log('>>>> ', printer.name)
+                if (error.response?.data) {
+                    console.error(JSON.stringify(error.response.data, null, 2))
+                } else {
+                    console.error(error.message || error)
+                }
+                console.log('---- ')
+            })
         })
-    )
 
-    await Promise.all(promises)
-    updating = false
+        await Promise.all(promises)
+    } finally {
+        updating = false
+    }
 }
 
 /**

@@ -4,7 +4,7 @@
 
 import { Router } from 'express'
 import { BambuPrinter } from 'bambu-js'
-import { getPrinterByHost, getPrinters } from '../../services/printer-manager.js'
+import { getPrinterByHost } from '../../services/printer-manager.js'
 import { isBambuPrinter, isK1NativePrinter, isCrealityKlipperPrinter } from '../../config/constants.js'
 import {
     fetchMediaInfo,
@@ -24,7 +24,6 @@ const router = Router()
 router.get('/gcode/:mediaId/:printerHost', async (req, res) => {
     const { mediaId, printerHost } = req.params
 
-    const printers = getPrinters()
     const printer = getPrinterByHost(printerHost)
 
     if (!printer) {
@@ -71,7 +70,7 @@ router.get('/gcode/:mediaId/:printerHost', async (req, res) => {
         } else if (isCrealityKlipperPrinter(printer.type)) {
             await handleCrealityPrint(printer, mediaInfo, tempFilePath, res)
         } else {
-            await handleBambuPrint(printer, tempFilePath, res)
+            await handleBambuPrint(printer, mediaInfo, tempFilePath, res)
         }
     } catch (error) {
         console.error('Error downloading media:', error)
@@ -138,14 +137,14 @@ async function handleCrealityPrint(printer, mediaInfo, tempFilePath, res) {
 /**
  * Processa impressao em impressora Bambu
  */
-async function handleBambuPrint(printer, tempFilePath, res) {
+async function handleBambuPrint(printer, mediaInfo, tempFilePath, res) {
     const connection = new BambuPrinter(printer.host, printer.serial, printer.accessCode)
 
     try {
         await connection.connect()
 
         await connection?.manipulateFiles(async (context) => {
-            await context.sendFile(tempFilePath, 'PROXIMO.3mf')
+            await context.sendFile(tempFilePath, mediaInfo.name)
             console.log(`Arquivo .3mf enviado com sucesso: ${tempFilePath}`)
         })
 
