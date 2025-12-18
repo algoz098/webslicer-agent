@@ -6,6 +6,7 @@ import { Router } from 'express'
 import http from 'http'
 import { getPrinters, getPrinterByHost, getPrinterSnapshot, isSnapshotValid } from '../../services/printer-manager.js'
 import { isBambuPrinter, TIMEOUTS } from '../../config/constants.js'
+import { cameraHttpAgent } from '../../utils/http-agents.js'
 
 const router = Router()
 
@@ -124,9 +125,12 @@ router.get('/camera', async (req, res) => {
 
     try {
         if (printer.type === 'k1') {
-            // K1 via HTTP MJPEG
+            // K1 via HTTP MJPEG com agent reutilizavel
             const url = `http://${printer.host}:8080/?action=snapshot&timestamp=${Date.now()}`
-            const proxy = http.get(url, { timeout: TIMEOUTS.CAMERA_MS }, (proxyRes) => {
+            const proxy = http.get(url, {
+                agent: cameraHttpAgent,
+                timeout: TIMEOUTS.CAMERA_MS,
+            }, (proxyRes) => {
                 proxyRes.pipe(res)
             })
 

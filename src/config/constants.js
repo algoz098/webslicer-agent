@@ -21,7 +21,17 @@ export const SNAPSHOT = {
     MAX_CONSECUTIVE_FAILURES: 6,
     COOLDOWN_PERIOD_MINUTES: 3,
     MAX_AGE_MS: 10000, // 10 segundos
-    CAPTURE_INTERVAL_MS: 1000,
+    CAPTURE_INTERVAL_MS: 2000, // 2 segundos - reduzido para evitar esgotamento de conexoes
+    CAPTURE_INTERVAL_FAILURE_MS: 5000, // 5 segundos apos falhas
+    CAPTURE_INTERVAL_COOLDOWN_MS: 30000, // 30 segundos durante cooldown
+}
+
+// Configuracoes de concorrencia
+export const CONCURRENCY = {
+    MAX_CAMERA_CAPTURES: 5, // maximo de capturas simultaneas
+    MAX_TLS_CONNECTIONS: 3, // maximo de conexoes TLS simultaneas (Bambu)
+    MAX_HTTP_SOCKETS_PER_HOST: 5, // maximo de sockets HTTP por host
+    MAX_HTTP_SOCKETS_TOTAL: 20, // maximo total de sockets HTTP
 }
 
 // Timeouts para operacoes

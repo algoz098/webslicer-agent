@@ -43,10 +43,20 @@ export function startBambuSnapshotCapture(printer) {
         }
     }
 
-    // Funcao recursiva para agendar proxima captura
+    // Funcao recursiva para agendar proxima captura com intervalo dinamico
     const scheduleNextCapture = async () => {
         await captureSnapshot()
-        printer.snapshotTimeoutId = setTimeout(scheduleNextCapture, SNAPSHOT.CAPTURE_INTERVAL_MS)
+
+        const failureInfo = bambuCache.getFailureInfo(printer.host)
+        let nextInterval = SNAPSHOT.CAPTURE_INTERVAL_MS
+
+        if (failureInfo.isInCooldown) {
+            nextInterval = SNAPSHOT.CAPTURE_INTERVAL_COOLDOWN_MS
+        } else if (failureInfo.count >= 1) {
+            nextInterval = SNAPSHOT.CAPTURE_INTERVAL_FAILURE_MS
+        }
+
+        printer.snapshotTimeoutId = setTimeout(scheduleNextCapture, nextInterval)
     }
 
     // Iniciar ciclo de capturas

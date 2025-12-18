@@ -7,6 +7,7 @@ import { initGo2rtcIfManaged } from './go2rtc-manager.js'
 import { loadConfiguration } from './services/remote-api.js'
 import { initializePrinters, startPrinterSync } from './services/printer-manager.js'
 import { createServer } from './api/server.js'
+import { destroyAllAgents } from './utils/http-agents.js'
 
 /**
  * Funcao principal de inicializacao
@@ -52,3 +53,13 @@ process.on('uncaughtException', (error) => {
 process.on('unhandledRejection', (reason, promise) => {
     console.error('Unhandled Rejection at:', promise, 'reason:', reason)
 })
+
+// Cleanup gracioso no shutdown
+const gracefulShutdown = () => {
+    console.log('> Shutting down gracefully...')
+    destroyAllAgents()
+    process.exit(0)
+}
+
+process.on('SIGTERM', gracefulShutdown)
+process.on('SIGINT', gracefulShutdown)

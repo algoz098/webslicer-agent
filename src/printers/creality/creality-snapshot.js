@@ -6,9 +6,18 @@ import axios from 'axios'
 import { registerGo2rtcStream } from '../../go2rtc-manager.js'
 import { createSnapshotCache } from '../../utils/snapshot-cache.js'
 import { SNAPSHOT } from '../../config/constants.js'
+import { cameraSemaphore } from '../../utils/semaphore.js'
+import { cameraHttpAgent } from '../../utils/http-agents.js'
 
 // Cache de snapshots K2
 const k2Cache = createSnapshotCache('K2')
+
+// Instancia axios com agent HTTP reutilizavel
+const axiosInstance = axios.create({
+    httpAgent: cameraHttpAgent,
+    timeout: 15000,
+    maxRedirects: 0,
+})
 
 /**
  * Obtem a URL base do go2rtc
@@ -53,11 +62,11 @@ export function stopSnapshotCapture(printer) {
 }
 
 /**
- * Captura snapshot via go2rtc
+ * Captura snapshot via go2rtc (interno)
  * @param {Object} printer - Dados da impressora
  * @returns {Promise<Buffer>}
  */
-async function captureK2SnapshotViaGo2rtc(printer) {
+async function captureK2SnapshotInternal(printer) {
     const baseUrl = getGo2rtcBaseUrl()
     const streamName = getK2StreamName(printer)
     const useRegisteredStream = printer.k2StreamRegistered === true
@@ -75,10 +84,9 @@ async function captureK2SnapshotViaGo2rtc(printer) {
     }
 
     try {
-        const response = await axios.get(url, {
+        const response = await axiosInstance.get(url, {
             responseType: 'arraybuffer',
             timeout,
-            maxRedirects: 0,
             validateStatus: (status) => status === 200,
         })
 
@@ -96,10 +104,9 @@ async function captureK2SnapshotViaGo2rtc(printer) {
             const dynamicSource = buildK2Go2rtcSource(printer.host)
             const fallbackUrl = `${baseUrl}/api/frame.jpeg?src=${encodeURIComponent(dynamicSource)}`
 
-            const retryResponse = await axios.get(fallbackUrl, {
+            const retryResponse = await axiosInstance.get(fallbackUrl, {
                 responseType: 'arraybuffer',
                 timeout: 15000,
-                maxRedirects: 0,
                 validateStatus: (status) => status === 200,
             })
 
@@ -120,6 +127,15 @@ async function captureK2SnapshotViaGo2rtc(printer) {
             throw new Error(`Erro ao capturar snapshot: ${error.message}`)
         }
     }
+}
+
+/**
+ * Captura snapshot via go2rtc com controle de concorrencia
+ * @param {Object} printer - Dados da impressora
+ * @returns {Promise<Buffer>}
+ */
+async function captureK2SnapshotViaGo2rtc(printer) {
+    return cameraSemaphore.run(() => captureK2SnapshotInternal(printer))
 }
 
 /**
@@ -195,11 +211,9 @@ export async function startK2SnapshotCapture(printer) {
         let nextInterval = SNAPSHOT.CAPTURE_INTERVAL_MS
 
         if (failureInfo.isInCooldown) {
-            nextInterval = 10000
-        } else if (failureInfo.count >= 3) {
-            nextInterval = 5000
+            nextInterval = SNAPSHOT.CAPTURE_INTERVAL_COOLDOWN_MS
         } else if (failureInfo.count >= 1) {
-            nextInterval = 3000
+            nextInterval = SNAPSHOT.CAPTURE_INTERVAL_FAILURE_MS
         }
 
         printer.snapshotTimeoutId = setTimeout(scheduleNextCapture, nextInterval)
