@@ -30,25 +30,28 @@ function processNativeStatus(printer, data) {
         }
     }
 
-    // Temperatura do hotend
+    // Temperatura do hotend (nozzle)
     if (data.nozzleTemp !== undefined) {
         printer.state.hotendTemp = data.nozzleTemp
     }
-    if (data.nozzleTempTarget !== undefined || data.targetNozzleTemp !== undefined) {
-        printer.state.hotendTempTarget = data.nozzleTempTarget ?? data.targetNozzleTemp
+    if (data.targetNozzleTemp !== undefined) {
+        printer.state.hotendTempTarget = data.targetNozzleTemp
     }
 
-    // Temperatura da cama
-    if (data.bedTemp !== undefined) {
-        printer.state.bedTemp = data.bedTemp
+    // Temperatura da cama (bed) - protocolo K1 usa bedTemp0 e targetBedTemp0
+    if (data.bedTemp0 !== undefined) {
+        printer.state.bedTemp = data.bedTemp0
     }
-    if (data.bedTempTarget !== undefined || data.targetBedTemp !== undefined) {
-        printer.state.bedTempTarget = data.bedTempTarget ?? data.targetBedTemp
+    if (data.targetBedTemp0 !== undefined) {
+        printer.state.bedTempTarget = data.targetBedTemp0
     }
 
-    // Temperatura da camara
-    if (data.chamberTemp !== undefined) {
-        printer.state.chamberTemp = data.chamberTemp
+    // Temperatura da camara (chamber) - protocolo K1 usa boxTemp e targetBoxTemp
+    if (data.boxTemp !== undefined) {
+        printer.state.chamberTemp = data.boxTemp
+    }
+    if (data.targetBoxTemp !== undefined) {
+        printer.state.chamberTempTarget = data.targetBoxTemp
     }
 
     // Status de impressao
