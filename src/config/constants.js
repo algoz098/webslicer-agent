@@ -58,6 +58,16 @@ export const PRINTER_TYPES = {
     K1: 'k1',           // K1 nativo (sem Klipper) - padrao
     K1_KLIPPER: 'k1-klipper', // K1 com Klipper/Moonraker
     K2: 'k2',
+    // Anycubic Cloud
+    ANYCUBIC_KOBRA_3: 'kobra3',
+    ANYCUBIC_KOBRA_3_MAX: 'kobra3max',
+    ANYCUBIC_KOBRA_S1: 'kobras1',
+    ANYCUBIC_KOBRA_2: 'kobra2',
+    // Anycubic LAN (conexao local via SSDP/MQTT)
+    ANYCUBIC_KOBRA_3_LAN: 'kobra3lan',
+    ANYCUBIC_KOBRA_3_MAX_LAN: 'kobra3maxlan',
+    ANYCUBIC_KOBRA_S1_LAN: 'kobras1lan',
+    ANYCUBIC_KOBRA_2_LAN: 'kobra2lan',
 }
 
 /**
@@ -89,3 +99,26 @@ export function isK1NativePrinter(type) {
     return type === PRINTER_TYPES.K1
 }
 
+/**
+ * Verifica se o tipo e de impressora Anycubic (Cloud)
+ * @param {string} type - Tipo da impressora
+ * @returns {boolean}
+ */
+export function isAnycubicPrinter(type) {
+    return type === PRINTER_TYPES.ANYCUBIC_KOBRA_3 ||
+           type === PRINTER_TYPES.ANYCUBIC_KOBRA_3_MAX ||
+           type === PRINTER_TYPES.ANYCUBIC_KOBRA_S1 ||
+           type === PRINTER_TYPES.ANYCUBIC_KOBRA_2
+}
+
+/**
+ * Verifica se o tipo e de impressora Anycubic LAN (conexao local)
+ * @param {string} type - Tipo da impressora
+ * @returns {boolean}
+ */
+export function isAnycubicLanPrinter(type) {
+    return type === PRINTER_TYPES.ANYCUBIC_KOBRA_3_LAN ||
+           type === PRINTER_TYPES.ANYCUBIC_KOBRA_3_MAX_LAN ||
+           type === PRINTER_TYPES.ANYCUBIC_KOBRA_S1_LAN ||
+           type === PRINTER_TYPES.ANYCUBIC_KOBRA_2_LAN
+}

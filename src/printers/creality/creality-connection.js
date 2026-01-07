@@ -165,6 +165,186 @@ function processStatusUpdate(printer, status) {
         printer.state.chamberTemp = status.temperature_sensor.chamber_temp.temperature ?? printer.state.chamberTemp
         printer.state.chamberTempTarget = status.temperature_sensor.chamber_temp.target ?? printer.state.chamberTempTarget
     }
+
+    // CFS (Creality Filament System) - Processa dados do box
+    if (status.box) {
+        processCfsData(printer, status.box)
+    }
+}
+
+/**
+ * Mapa de tipos de material do CFS Creality
+ * Baseado nos codigos retornados pelo firmware
+ */
+const CFS_MATERIAL_TYPES = {
+    '000001': 'PLA',
+    '000002': 'ABS',
+    '000003': 'PETG',
+    '000004': 'TPU',
+    '000005': 'PA',
+    '000006': 'PC',
+    '000007': 'ASA',
+    '000008': 'PLA-CF',
+    '000009': 'PA-CF',
+    '000010': 'PET-CF',
+}
+
+/**
+ * Converte cor hex do CFS (formato "0RRGGBB" ou "RRGGBB") para CSS
+ * @param {string} hexColor - Cor em formato hex do CFS
+ * @returns {string|null} - Cor em formato CSS (#RRGGBB) ou null
+ */
+function parseCfsColor(hexColor) {
+    if (!hexColor || hexColor === '-1' || hexColor === 'None') return null
+
+    // Remove o '0' inicial se presente (formato "0RRGGBB")
+    let hex = hexColor.startsWith('0') ? hexColor.substring(1) : hexColor
+
+    // Garante 6 caracteres
+    hex = hex.padStart(6, '0')
+
+    return `#${hex.toUpperCase()}`
+}
+
+/**
+ * Processa dados do CFS (Creality Filament System)
+ * Estrutura real: T1, T2, T3, T4 sao os boxes, cada um com 4 slots (A, B, C, D)
+ * Cada box tem arrays: color_value, material_type, remain_len (4 elementos cada)
+ * O slot externo (external) sempre deve ser mostrado pois nao e detectado automaticamente
+ * @param {Object} printer - Referencia da impressora
+ * @param {Object} boxData - Dados do CFS
+ */
+function processCfsData(printer, boxData) {
+    // Inicializar array de filamentos se nao existir
+    if (!printer.filaments) {
+        printer.filaments = []
+    }
+
+    const filaments = []
+    const slotNames = ['A', 'B', 'C', 'D']
+    const boxNames = ['T1', 'T2', 'T3', 'T4']
+
+    // Primeiro, adicionar o slot externo (sempre visivel)
+    // O slot externo nao e detectado automaticamente pelo CFS
+    // filament_rack contem info do filamento atualmente carregado
+    // Nota: nao incluir campos com null pois o schema espera string ou undefined
+    const externalSlot = {
+        slot: 254, // ID do slot virtual/externo
+        slotLabel: 'External',
+        boxId: -1,
+        boxName: 'External',
+        slotIndex: 0,
+        slotName: 'External',
+        status: 'unknown', // Status desconhecido - precisa ser configurado manualmente
+        isExternal: true,
+    }
+    filaments.push(externalSlot)
+
+    // Iterar sobre os boxes T1, T2, T3, T4
+    for (let boxIndex = 0; boxIndex < boxNames.length; boxIndex++) {
+        const boxName = boxNames[boxIndex]
+        const box = boxData[boxName]
+
+        if (!box || box.state === 'None' || box.version === '-1') {
+            // Box nao conectado
+            continue
+        }
+
+        // Cada box tem 4 slots (A, B, C, D)
+        for (let slotIndex = 0; slotIndex < 4; slotIndex++) {
+            const colorValue = box.color_value?.[slotIndex]
+            const materialCode = box.material_type?.[slotIndex]
+            const remainLen = box.remain_len?.[slotIndex]
+            const vender = box.vender?.[slotIndex]
+            const slotName = slotNames[slotIndex]
+
+            // Pular slots invalidos (box nao conectado)
+            if (colorValue === '-1' || materialCode === '-1') continue
+
+            const globalSlot = boxIndex * 4 + slotIndex // 0-15
+            const slotLabel = `${boxName}${slotName}` // T1A, T1B, etc.
+
+            // Determinar status do slot:
+            // - 'loaded': filamento esta atualmente carregado na extrusora
+            // - 'ready': slot tem filamento detectado e pronto para uso
+            // - 'empty': slot sem filamento detectado (vender === "none" ou "-1")
+            //
+            // O campo 'vender' indica se há filamento detectado no slot:
+            // - "none" ou "-1": sem filamento detectado
+            // - "unknown" ou outro valor: filamento detectado (mesmo sem RFID válido)
+            const isActiveSlot = box.filament === slotName
+            const hasNoFilament = vender === 'none' || vender === '-1'
+
+            let status
+            if (isActiveSlot) {
+                status = 'loaded'
+            } else if (hasNoFilament) {
+                status = 'empty'
+            } else {
+                status = 'ready'
+            }
+
+            // Para slots vazios, não mostrar cor/material configurado (pode ser configuração antiga)
+            const isEmptySlot = status === 'empty'
+
+            // Construir objeto filamento
+            // Omitir campos com null para evitar erros de validacao no schema
+            const filamentData = {
+                slot: globalSlot,
+                slotLabel,
+                boxId: boxIndex,
+                boxName,
+                slotIndex,
+                slotName,
+                status,
+                isExternal: false,
+            }
+
+            // Adicionar campos opcionais apenas quando tiverem valor valido
+            if (!isEmptySlot) {
+                const color = parseCfsColor(colorValue)
+                if (color) filamentData.color = color
+                filamentData.materialType = CFS_MATERIAL_TYPES[materialCode] || 'Unknown'
+                filamentData.materialCode = materialCode
+            }
+
+            if (remainLen !== '-1') {
+                filamentData.remainPercent = parseInt(remainLen, 10)
+            }
+
+            filaments.push(filamentData)
+        }
+
+        // Atualizar dados do box
+        if (!printer.cfsBoxes) printer.cfsBoxes = {}
+        printer.cfsBoxes[boxName] = {
+            state: box.state,
+            temperature: box.temperature !== 'None' ? parseFloat(box.temperature) : null,
+            humidity: box.dry_and_humidity !== 'None' ? parseFloat(box.dry_and_humidity) : null,
+            activeSlot: box.filament,
+            version: box.version,
+            sn: box.sn,
+        }
+    }
+
+    // Atualizar dados gerais do CFS
+    if (filaments.length > 0) {
+        printer.filaments = filaments
+        printer.hasCfs = true
+        printer.cfsData = {
+            state: boxData.state,
+            autoRefill: boxData.auto_refill === 1,
+            enable: boxData.enable === 1,
+            activeFilament: boxData.filament,
+            map: boxData.map,
+        }
+
+        // Log para debug (apenas na primeira vez)
+        if (!printer._cfsLogged) {
+            console.log(`> CFS detected for ${printer.name}: ${filaments.length} filaments`)
+            printer._cfsLogged = true
+        }
+    }
 }
 
 /**
@@ -205,6 +385,8 @@ function getSubscriptionPayload() {
                 extruder: null,
                 'temperature_sensor mcu_temp': null,
                 'temperature_sensor chamber_temp': null,
+                // CFS (Creality Filament System) - Multi Color Box
+                box: null,
             },
         },
     }
@@ -319,3 +501,5 @@ export function disconnectCrealityPrinter(printer) {
     }
 }
 
+// Exportar processCfsData para testes
+export { processCfsData }

@@ -1,0 +1,433 @@
+[MQTT-RX] Zeta topic=anycubic/anycubicCloud/v1/printer/public/20026/4333d2cb625a1ec7099b521ec69e10c6/response
+{
+  "msgid": "8267ac72-11e8-4d4a-87a6-7409b7e135d7"
+}
+[MQTT-RX] Zeta topic=anycubic/anycubicCloud/v1/printer/public/20026/4333d2cb625a1ec7099b521ec69e10c6/info/report
+{
+  "type": "info",
+  "action": "report",
+  "timestamp": 1767808006302,
+  "msgid": "3edf8b6c-2e0a-4f10-8645-92161d2288f0",
+  "state": "done",
+  "code": 200,
+  "msg": "done",
+  "data": {
+    "printerName": "Zeta",
+    "urls": {
+      "fileUploadurl": "http://192.168.0.171:18910/gcode_upload?s=QlxwbUly6v7Fb0IdUwwkFvUPEcUmjcVc",
+      "rtspUrl": "http://192.168.0.171:18088/flv"
+    },
+    "project": {
+      "remain_time": 257,
+      "curr_layer": 15,
+      "total_layers": 155,
+      "supplies_usage": 19640,
+      "print_time": 129,
+      "progress": 16,
+      "print_status": 1,
+      "filename": "Part 10_PETG_0.2_5h10m.gcode",
+      "pause": 0,
+      "project_type": 1,
+      "task_id": 613940378,
+      "task_settings": {
+        "camera_timelapse": 0
+      },
+      "print_speed_mode": null
+    },
+    "model": "Anycubic Kobra 3 Max",
+    "ip": "192.168.0.171",
+    "version": "2.4.6",
+    "state": "busy",
+    "temp": {
+      "curr_hotbed_temp": 75,
+      "curr_nozzle_temp": 235,
+      "target_hotbed_temp": 75,
+      "target_nozzle_temp": 235
+    },
+    "print_speed_mode": 2,
+    "fan_speed_pct": 49,
+    "aux_fan_speed_pct": 0,
+    "box_fan_level": 0,
+    "features": {
+      "auto_leveling_support": true,
+      "vibration_compensation_support": true,
+      "flow_calibration_support": true,
+      "drying_first_support": false,
+      "camera_timelapse_support": true
+    }
+  }
+
+  [MQTT-RX] Zeta topic=anycubic/anycubicCloud/v1/printer/public/20026/4333d2cb625a1ec7099b521ec69e10c6/response
+{
+  "msgid": "de1e2000-ebf0-11f0-9b61-01e430d17d35"
+}
+[MQTT-RX] Zeta topic=anycubic/anycubicCloud/v1/printer/public/20026/4333d2cb625a1ec7099b521ec69e10c6/info/report
+{
+  "type": "info",
+  "action": "report",
+  "timestamp": 1767808024319,
+  "msgid": "bb2c96a9-8178-40ce-b84b-ba87974de4f5",
+  "state": "done",
+  "code": 200,
+  "msg": "done",
+  "data": {
+    "printerName": "Zeta",
+    "urls": {
+      "fileUploadurl": "http://192.168.0.171:18910/gcode_upload?s=QlxwbUly6v7Fb0IdUwwkFvUPEcUmjcVc",
+      "rtspUrl": "http://192.168.0.171:18088/flv"
+    },
+    "project": {
+      "remain_time": 257,
+      "curr_layer": 15,
+      "total_layers": 155,
+      "supplies_usage": 19640,
+      "print_time": 129,
+      "progress": 16,
+      "print_status": 1,
+      "filename": "Part 10_PETG_0.2_5h10m.gcode",
+      "pause": 0,
+      "project_type": 1,
+      "task_id": 613940378,
+      "task_settings": {
+        "camera_timelapse": 0
+      },
+      "print_speed_mode": null
+    },
+    "model": "Anycubic Kobra 3 Max",
+    "ip": "192.168.0.171",
+    "version": "2.4.6",
+    "state": "busy",
+    "temp": {
+      "curr_hotbed_temp": 75,
+      "curr_nozzle_temp": 235,
+      "target_hotbed_temp": 75,
+      "target_nozzle_temp": 235
+    },
+    "print_speed_mode": 2,
+    "fan_speed_pct": 49,
+    "aux_fan_speed_pct": 0,
+    "box_fan_level": 0,
+    "features": {
+      "auto_leveling_support": true,
+      "vibration_compensation_support": true,
+      "flow_calibration_support": true,
+      "drying_first_support": false,
+      "camera_timelapse_support": true
+    }
+  }
+}
+[MQTT-RX] Zeta topic=anycubic/anycubicCloud/v1/printer/public/20026/4333d2cb625a1ec7099b521ec69e10c6/response
+{
+  "msgid": "de1e6e20-ebf0-11f0-9b61-01e430d17d35"
+}
+[MQTT-RX] Zeta topic=anycubic/anycubicCloud/v1/printer/public/20026/4333d2cb625a1ec7099b521ec69e10c6/response
+{
+  "msgid": "de1e6e21-ebf0-11f0-9b61-01e430d17d35"
+}
+[MQTT-RX] Zeta topic=anycubic/anycubicCloud/v1/printer/public/20026/4333d2cb625a1ec7099b521ec69e10c6/response
+{
+  "msgid": "de1e9530-ebf0-11f0-9b61-01e430d17d35"
+}
+[MQTT-RX] Zeta topic=anycubic/anycubicCloud/v1/printer/public/20026/4333d2cb625a1ec7099b521ec69e10c6/fan/report
+{
+  "type": "fan",
+  "action": "query",
+  "timestamp": 1767808024379,
+  "msgid": "91b2fb05-ed03-4aeb-aaf7-df3db2039f86",
+  "state": "done",
+  "code": 200,
+  "msg": "done",
+  "data": {
+    "fan_speed_pct": 49
+  }
+}
+[MQTT-RX] Zeta topic=anycubic/anycubicCloud/v1/printer/public/20026/4333d2cb625a1ec7099b521ec69e10c6/peripherie/report
+{
+  "type": "peripherie",
+  "action": "query",
+  "timestamp": 1767808024384,
+  "msgid": "f80b91df-70c7-42ab-ad5b-88b69d38479f",
+  "state": "done",
+  "code": 200,
+  "msg": "done",
+  "data": {
+    "camera": 0,
+    "multiColorBox": 1,
+    "udisk": 0
+  }
+}
+[MQTT-RX] Zeta topic=anycubic/anycubicCloud/v1/printer/public/20026/4333d2cb625a1ec7099b521ec69e10c6/response
+{
+  "msgid": "de1e9531-ebf0-11f0-9b61-01e430d17d35"
+}
+[MQTT-RX] Zeta topic=anycubic/anycubicCloud/v1/printer/public/20026/4333d2cb625a1ec7099b521ec69e10c6/response
+{
+  "msgid": "de257300-ebf0-11f0-9b61-01e430d17d35"
+}
+[MQTT-RX] Zeta topic=anycubic/anycubicCloud/v1/printer/public/20026/4333d2cb625a1ec7099b521ec69e10c6/file/report
+{
+  "type": "file",
+  "action": "fileDetails",
+  "timestamp": 1767808024451,
+  "msgid": "de257300-ebf0-11f0-9b61-01e430d17d35",
+  "state": "done",
+  "code": 200,
+  "msg": "done",
+  "data": {
+    "root": "local",
+    "filename": "Part 10_PETG_0.2_5h10m.gcode",
+    "file_details": {
+      "thumbnail": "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",
+      "svg_image": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI1MTIuMDAwMDAwIiBoZWlnaHQ9IjUxMi4wMDAwMDAiIHZpZXdCb3g9IjAgMCA1MTIuMDAwMDAwIDUxMi4wMDAwMDAiPgogIDxkZWZzPgogICAgPHBhdHRlcm4gaWQ9ImdyaWQiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcGF0dGVyblVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxsaW5lIHgxPSIwIiB5MT0iMCIgeDI9IjAiIHkyPSIxMCIgc3Ryb2tlPSIjRkYwMDAwIiBzdHJva2Utd2lkdGg9IjAuNSIgLz4KICAgICAgPGxpbmUgeDE9IjAiIHkxPSIwIiB4Mj0iMTAiIHkyPSIwIiBzdHJva2U9IiNGRjAwMDAiIHN0cm9rZS13aWR0aD0iMC41IiAvPgogICAgPC9wYXR0ZXJuPgogIDwvZGVmcz4KICA8ZyBpZD0iUGFydF8xMF9pZF8wX2NvcHlfMCIgZmlsbD0icmVkIiBvcGFjaXR5PSIwLjAiPgogICAgPHBhdGggaWQ9InBhdGhQYXJ0XzEwX2lkXzBfY29weV8wIiBkPSJNIDUuMDk2MDExIDMxLjc5NTY4MSBMIDExLjYyOTA5NCAyMDIuMjI5MTgzIEwgMTQuMDkxODk5IDIyMS43NDA0NjkgTCAyMC44MjIxNzUgMjUwLjUwMjYxMCBMIDI3LjQxOTc2MyAyNjkuNzI5MDUyIEwgMzUuODIwNzcwIDI4OS4yMDY2ODUgTCA0Ni4xNTM3OTUgMzA5LjA2ODkyMCBMIDU3LjEwMTk0MiAzMjcuMDk3MDg5IEwgNjkuNjgyNzE5IDM0NC45MDQxMTMgTCA4My43Njk1NzAgMzYyLjE1NDY2NyBMIDk5LjI4MTk2OCAzNzguNjkzNzA5IEwgMTE2LjExMTE0NCAzOTQuMzYzNTUzIEwgMTM0LjEyMTE2NCA0MDkuMDA0MTA5IEwgMTUzLjE1MTcwMCA0MjIuNDYyOTc4IEwgMTczLjAxNjMzOCA0MzQuNTk5NTQyIEwgMjAzLjkzMzQ0NiA0NTAuMDY4MDcxIEwgMjI1LjA1ODg1NCA0NTguNDU3MzAwIEwgMjQ2LjM2OTM1MiA0NjUuMjM2MTMxIEwgMjY3LjcwNTA4OSA0NzAuMzc4OTY3IEwgMjk5LjQ1MTQ5MyA0NzUuMDIwMzc5IEwgMzIwLjI4MDAzOCA0NzYuMDg3NDA3IEwgMzUwLjgwMDUyNiA0NzQuNzEyNDU4IEwgMzcxLjk3NTIxMSA0NzEuNTkzODI1IEwgMzk0LjgxOTMwNSA0NjUuNzQyMzYyIEwgNDE0LjQ5NzY1MyA0NTcuOTQxMjEzIEwgNDMxLjYzNjQzMiA0NDguNDk4NjU5IEwgNDQ2Ljc3NDA4NSA0MzcuNDkwMjk5IEwgNDY0LjQxNTI0OSA0MjAuMjU0Mjg3IEwgNDc5LjUzMTI2OCAzOTkuNjA5MDI5IEwgNDg5LjEzNDI3MiAzODEuNTY5ODAzIEwgNDk3LjA4NTg5NyAzNjAuOTAzNTEyIEwgNTAzLjAyNjc3OSAzMzcuMjMzNzI4IEwgNTA2LjQxMTI2OCAzMTAuMjQ2NzYxIEwgNTA2LjU5NzU1OSAyODEuMjU2MjYzIEwgNTAwLjA5MTc5MyAyMjQuNTU3NjcxIEwgNDk3Ljg4NzU0OSAyMjEuNzExNjI0IEwgNzYuMjYyNzYxIDQwLjU3NjYwMSBMIDExLjM3MTg0NSAyOS4zNjMwODAgTCA1LjIyMzkwMiAyOC43MDA4NDUgTCA1LjA5NjAxMSAzMS43OTU2ODEgWiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjRkYwMDAwIiBzdHJva2UtZGFzaGFycmF5PSI1LDUiIC8+CiAgPC9nPgo8L3N2Zz4=",
+      "png_image": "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",
+      "paint_infos": [
+        {
+          "paint_index": 0,
+          "paint_color": [
+            105,
+            164,
+            255
+          ],
+          "material_type": "PETG",
+          "filament_used": 160.34
+        }
+      ],
+      "objects_skip_parts": [
+        "Part_10_id_0_copy_0"
+      ]
+    }
+  }
+}
+[MQTT-RX] Zeta topic=anycubic/anycubicCloud/v1/printer/public/20026/4333d2cb625a1ec7099b521ec69e10c6/response
+{
+  "msgid": "de3c0840-ebf0-11f0-9b61-01e430d17d35"
+}
+[MQTT-RX] Zeta topic=anycubic/anycubicCloud/v1/printer/public/20026/4333d2cb625a1ec7099b521ec69e10c6/multiColorBox/report
+{
+  "type": "multiColorBox",
+  "action": "getInfo",
+  "timestamp": 1767808024547,
+  "msgid": "7c09bbb6-f082-4af7-b411-0a20a73cd441",
+  "state": "success",
+  "code": 200,
+  "msg": "done",
+  "data": {
+    "multi_color_box": [
+      {
+        "id": 0,
+        "status": 1,
+        "model_id": 0,
+        "auto_feed": 1,
+        "loaded_slot": 0,
+        "feed_status": {
+          "code": 200,
+          "type": -1,
+          "current_status": -1,
+          "slot_index": -1
+        },
+        "temp": 37,
+        "drying_status": {
+          "status": 0,
+          "target_temp": 0,
+          "duration": 0,
+          "remain_time": 0
+        },
+        "slots": [
+          {
+            "index": 0,
+            "sku": "",
+            "type": "PETG",
+            "color": [
+              255,
+              255,
+              255
+            ],
+            "edit_status": 1,
+            "status": 5
+          },
+          {
+            "index": 1,
+            "sku": "",
+            "type": "PETG",
+            "color": [
+              255,
+              255,
+              255
+            ],
+            "edit_status": 1,
+            "status": 5
+          },
+          {
+            "index": 2,
+            "sku": "",
+            "type": "",
+            "color": [
+              0,
+              0,
+              0
+            ],
+            "edit_status": 2,
+            "status": 4
+          },
+          {
+            "index": 3,
+            "sku": "",
+            "type": "",
+            "color": [
+              0,
+              0,
+              0
+            ],
+            "edit_status": 2,
+            "status": 4
+          }
+        ]
+      }
+    ]
+  }
+}
+[DEBUG] Zeta aceUpdate raw: [
+  {
+    "id": 0,
+    "connected": true,
+    "drying": false,
+    "dryingTemp": 0,
+    "dryingRemaining": 0,
+    "temperature": 37,
+    "slots": [
+      {
+        "index": 0,
+        "color": {
+          "r": 255,
+          "g": 255,
+          "b": 255
+        },
+        "materialType": "PETG",
+        "status": 5
+      },
+      {
+        "index": 1,
+        "color": {
+          "r": 255,
+          "g": 255,
+          "b": 255
+        },
+        "materialType": "PETG",
+        "status": 5
+      },
+      {
+        "index": 2,
+        "color": {
+          "r": 0,
+          "g": 0,
+          "b": 0
+        },
+        "materialType": "",
+        "status": 4
+      },
+      {
+        "index": 3,
+        "color": {
+          "r": 0,
+          "g": 0,
+          "b": 0
+        },
+        "materialType": "",
+        "status": 4
+      }
+    ]
+  }
+]
+[DEBUG] Zeta aceState processed: [
+  {
+    "id": 0,
+    "connected": true,
+    "drying": false,
+    "dryingTemp": 0,
+    "dryingRemaining": 0,
+    "temperature": 37,
+    "slots": [
+      {
+        "index": 0,
+        "color": {
+          "r": 255,
+          "g": 255,
+          "b": 255
+        },
+        "materialType": "PETG",
+        "status": 5
+      },
+      {
+        "index": 1,
+        "color": {
+          "r": 255,
+          "g": 255,
+          "b": 255
+        },
+        "materialType": "PETG",
+        "status": 5
+      },
+      {
+        "index": 2,
+        "color": {
+          "r": 0,
+          "g": 0,
+          "b": 0
+        },
+        "materialType": "",
+        "status": 4
+      },
+      {
+        "index": 3,
+        "color": {
+          "r": 0,
+          "g": 0,
+          "b": 0
+        },
+        "materialType": "",
+        "status": 4
+      }
+    ]
+  }
+]
+[MQTT-RX] Zeta topic=anycubic/anycubicCloud/v1/printer/public/20026/4333d2cb625a1ec7099b521ec69e10c6/light/report
+{
+  "type": "light",
+  "action": "query",
+  "timestamp": 1767808024380,
+  "msgid": "39cb94b6-49cd-4069-89df-3e91d14857de",
+  "state": "done",
+  "code": 200,
+  "msg": "done",
+  "data": {
+    "lights": null
+  }
+}
+[MQTT-RX] Zeta topic=anycubic/anycubicCloud/v1/printer/public/20026/4333d2cb625a1ec7099b521ec69e10c6/print/report
+{
+  "type": "print",
+  "action": "start",
+  "timestamp": 1767808025116,
+  "msgid": "74d6fa63-b5f9-4dbf-ac42-6e8daa7d72cb",
+  "state": "printing",
+  "code": 200,
+  "msg": "done",
+  "data": {
+    "curr_layer": 16,
+    "filename": "Part 10_PETG_0.2_5h10m.gcode",
+    "localtask": "994b031f-e4f8-4ac0-90f8-c365b98dc453",
+    "print_time": 130,
+    "progress": 16,
+    "remain_time": 257,
+    "slicer": "AnycubicSlicer",
+    "source_info": {
+      "file_id": 0,
+      "source_type": 0,
+      "plant_index": 0,
+      "import_other_models": 0
+    },
+    "supplies_usage": 19821,
+    "taskid": "613940378",
+    "total_layers": 155
+  }
+}

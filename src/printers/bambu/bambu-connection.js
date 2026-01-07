@@ -91,6 +91,111 @@ function processDeviceData(printer, data) {
         currentLayer: data.printJob.currentLayer,
         totalLayers: data.printJob.totalLayers,
     }
+
+    // Processar dados do AMS e external spool (filamentos carregados)
+    const trayNow = data.ams?.trayNow
+    const amsData = data.ams?.data || []
+    const externalSpool = data.externalSpool?.[0]
+
+    // Debug log para verificar dados recebidos
+    console.log(`> [BAMBU PROCESS] trayNow=${trayNow}, amsData.length=${amsData.length}, hasExternalSpool=${!!externalSpool}`)
+    if (amsData.length > 0) {
+        console.log(`> [BAMBU PROCESS] AMS units:`, JSON.stringify(amsData.map(a => ({ id: a.id, trayCount: a.tray?.length }))))
+    }
+
+    printer.filaments = processAmsFilaments(amsData, externalSpool, trayNow)
+}
+
+/**
+ * Processa dados do AMS para extrair informacoes de filamentos
+ * @param {Array} amsData - Dados do AMS
+ * @param {Object} externalSpool - Dados do spool externo (vt_tray)
+ * @param {string|number} trayNow - Indice do tray ativo (254=external, 255=nenhum, 0-15=AMS)
+ * @returns {Array} Lista de filamentos
+ */
+function processAmsFilaments(amsData, externalSpool, trayNow) {
+    const filaments = []
+
+    // trayNow: 254 = external spool, 255 = nenhum, 0-15 = tray do AMS
+    const activeTray = trayNow !== undefined ? parseInt(trayNow, 10) : 255
+
+    // Primeiro, adicionar o external spool (slot 254)
+    // O external spool sempre existe nas impressoras A1/A1 Mini
+    const externalSlotData = {
+        slot: 254,
+        slotLabel: 'External',
+        boxId: -1,
+        boxName: 'External',
+        slotIndex: 0,
+        slotName: 'External',
+        status: activeTray === 254 ? 'loaded' : 'ready',
+        isExternal: true,
+    }
+
+    // Se temos dados do vt_tray, adicionar cor e material
+    if (externalSpool && externalSpool.tray_type && externalSpool.tray_type !== 'Empty') {
+        if (externalSpool.tray_color) {
+            const colorHex = externalSpool.tray_color.substring(0, 6)
+            externalSlotData.color = `#${colorHex}`
+        }
+        externalSlotData.materialType = externalSpool.tray_type
+        externalSlotData.materialName = externalSpool.tray_sub_brands || externalSpool.tray_type
+        if (externalSpool.remain !== undefined && externalSpool.remain >= 0) {
+            externalSlotData.remainPercent = externalSpool.remain
+        }
+    } else {
+        // Sem dados configurados, status desconhecido
+        externalSlotData.status = 'unknown'
+    }
+
+    filaments.push(externalSlotData)
+
+    // Processar AMS trays
+    for (const ams of amsData) {
+        if (!ams.tray) continue
+        const amsId = parseInt(ams.id, 10)
+
+        for (const tray of ams.tray) {
+            const trayId = parseInt(tray.id, 10)
+            // Calcular slot global: AMS 0 tem slots 0-3, AMS 1 tem slots 4-7, etc.
+            const globalSlot = amsId * 4 + trayId
+
+            // Slot vazio nao tem tray_color ou tem tray_type vazio/Empty
+            const isEmpty = !tray.tray_color || tray.tray_type === 'Empty' || !tray.tray_type
+
+            // Determinar status
+            let status = 'empty'
+            if (!isEmpty) {
+                status = activeTray === globalSlot ? 'loaded' : 'ready'
+            }
+
+            const slotData = {
+                slot: globalSlot,
+                slotLabel: `AMS${amsId + 1}-${trayId + 1}`,
+                boxId: amsId,
+                boxName: `AMS${amsId + 1}`,
+                slotIndex: trayId,
+                slotName: `${trayId + 1}`,
+                status,
+                isExternal: false,
+            }
+
+            // Adicionar dados do filamento se nao estiver vazio
+            if (!isEmpty) {
+                const colorHex = tray.tray_color.substring(0, 6)
+                slotData.color = `#${colorHex}`
+                slotData.materialType = tray.tray_type || 'Unknown'
+                slotData.materialName = tray.tray_sub_brands || tray.tray_type || 'Unknown'
+                if (tray.remain !== undefined && tray.remain >= 0) {
+                    slotData.remainPercent = tray.remain
+                }
+            }
+
+            filaments.push(slotData)
+        }
+    }
+
+    return filaments
 }
 
 /**

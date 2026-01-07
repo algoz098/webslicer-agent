@@ -7,7 +7,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "start": "node src/index.js"
+    "start": "node src/index.js",
+    "anycubic:config": "node src/cli/anycubic-config.js"
   },
   "keywords": [],
   "author": "",
@@ -19,6 +20,7 @@
     "express": "^5.1.0",
     "form-data": "^4.0.3",
     "mqtt": "^5.13.3",
+    "uuid": "^13.0.0",
     "ws": "^8.18.3"
   },
   "devDependencies": {

@@ -3,12 +3,13 @@
  * Coordena conexoes e sincronizacao de estado
  */
 
-import { isBambuPrinter, isCrealityKlipperPrinter, isK1NativePrinter, SYNC, SNAPSHOT } from '../config/constants.js'
+import { isBambuPrinter, isCrealityKlipperPrinter, isK1NativePrinter, isAnycubicPrinter, isAnycubicLanPrinter, SYNC, SNAPSHOT } from '../config/constants.js'
 import { connectToBambuPrinter, disconnectBambuPrinter } from '../printers/bambu/bambu-connection.js'
 import { getBambuSnapshot } from '../printers/bambu/bambu-snapshot.js'
 import { connectToCrealityPrinter, disconnectCrealityPrinter } from '../printers/creality/creality-connection.js'
 import { connectToK1Native, disconnectK1Native } from '../printers/creality/k1-native-connection.js'
 import { getK2Snapshot } from '../printers/creality/creality-snapshot.js'
+import { connectToAnycubicPrinter, disconnectAnycubicPrinter, getAnycubicSnapshot, connectToAnycubicPrinterLan, disconnectAnycubicPrinterLan } from '../printers/anycubic/index.js'
 import { remoteApi } from './remote-api.js'
 
 // Estado global das impressoras
@@ -96,6 +97,16 @@ export async function initializePrinters(printersList) {
             connectToCrealityPrinter(printer).catch(error => {
                 console.error(`> Failed to connect to Creality Klipper ${printer.name} (${printer.host}):`, error.message)
             })
+        } else if (isAnycubicLanPrinter(printer.type)) {
+            // Anycubic LAN - conexao local via SSDP/MQTT
+            connectToAnycubicPrinterLan(printer, { autoDiscover: !printer.host }).catch(error => {
+                console.error(`> Failed to connect to Anycubic LAN ${printer.name}:`, error.message)
+            })
+        } else if (isAnycubicPrinter(printer.type)) {
+            // Anycubic Cloud
+            connectToAnycubicPrinter(printer).catch(error => {
+                console.error(`> Failed to connect to Anycubic ${printer.name}:`, error.message)
+            })
         }
 
         if (isBambuPrinter(printer.type)) {
@@ -118,10 +129,34 @@ async function updateRemotePrinters() {
     try {
         const promises = printers.map(printer => {
             const sanitizedState = sanitizeStateForApi(printer.state)
+            // Incluir filaments do AMS/ACE se disponiveis
+            let filaments = printer.filaments || []
+
+            // Processar ACE (Anycubic) se disponivel
+            if (!filaments.length && printer.aceState && Array.isArray(printer.aceState)) {
+                filaments = printer.aceState.flatMap(ace => {
+                    if (!ace.slots || !Array.isArray(ace.slots)) return []
+                    return ace.slots
+                        .filter(slot => {
+                            // Filtrar slots vazios: status 4 = vazio, 5 = com filamento
+                            // Tambem verificar se tem materialType valido (nao vazio)
+                            if (slot.status === 4) return false
+                            if (!slot.materialType || slot.materialType === '') return false
+                            return true
+                        })
+                        .map(slot => ({
+                            amsId: ace.id ?? 0,
+                            slot: slot.index ?? 0,
+                            color: slot.color ? `rgb(${slot.color.r},${slot.color.g},${slot.color.b})` : null,
+                            materialType: slot.materialType,
+                        }))
+                })
+            }
             return remoteApi('PATCH', `printers/${printer._id}`, null, {
                 data: sanitizedState,
                 state: sanitizedState,
                 meta: printer.meta,
+                filaments: filaments.length > 0 ? filaments : undefined,
             }).catch(error => {
                 console.log('--- error updating state of printer ----')
                 console.log(JSON.stringify(printer.state, null, 2))
@@ -168,6 +203,10 @@ export function disconnectAllPrinters() {
             disconnectK1Native(printer)
         } else if (isCrealityKlipperPrinter(printer.type)) {
             disconnectCrealityPrinter(printer)
+        } else if (isAnycubicLanPrinter(printer.type)) {
+            disconnectAnycubicPrinterLan(printer)
+        } else if (isAnycubicPrinter(printer.type)) {
+            disconnectAnycubicPrinter(printer)
         }
         if (isBambuPrinter(printer.type)) {
             disconnectBambuPrinter(printer)
@@ -186,6 +225,9 @@ export function getPrinterSnapshot(printer) {
     }
     if (printer.type === 'k2') {
         return getK2Snapshot(printer.host)
+    }
+    if (isAnycubicPrinter(printer.type)) {
+        return getAnycubicSnapshot(printer.meta?.anycubicPrinterId)
     }
     return null
 }

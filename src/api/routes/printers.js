@@ -5,8 +5,9 @@
 import { Router } from 'express'
 import http from 'http'
 import { getPrinters, getPrinterByHost, getPrinterSnapshot, isSnapshotValid } from '../../services/printer-manager.js'
-import { isBambuPrinter, isK1NativePrinter, isCrealityKlipperPrinter, TIMEOUTS } from '../../config/constants.js'
+import { isBambuPrinter, isK1NativePrinter, isCrealityKlipperPrinter, isAnycubicLanPrinter, TIMEOUTS } from '../../config/constants.js'
 import { cameraHttpAgent } from '../../utils/http-agents.js'
+import { getAnycubicLanClient } from '../../printers/anycubic/anycubic-connection.js'
 
 const router = Router()
 
@@ -66,8 +67,9 @@ router.post('/execute', (req, res) => {
     const { command, parameters } = req.body
     if (!command) return res.status(400).send('Bad request')
 
-    console.log(`>> sending command: ${command} to ${printer.name}`)
+    console.log(`>> sending command: ${command} to ${printer.name} (type: ${printer.type})`)
     console.log('>> parameters:', parameters)
+    console.log('>> isAnycubicLanPrinter:', isAnycubicLanPrinter(printer.type))
 
     if (isBambuPrinter(printer.type)) {
         if (!printer.connection) {
@@ -100,6 +102,33 @@ router.post('/execute', (req, res) => {
             id: Date.now(),
         }))
         return res.send('ok')
+    }
+
+    if (isAnycubicLanPrinter(printer.type)) {
+        let lanClient
+        try {
+            lanClient = getAnycubicLanClient(printer)
+        } catch (error) {
+            console.error('Error getting Anycubic LAN client:', error.message)
+            return res.status(503).send({ error: error.message || 'Printer LAN client not connected' })
+        }
+
+        try {
+            console.log(`>> Anycubic command: ${command}, parameters:`, JSON.stringify(parameters))
+            // Mapear comandos para metodos do lanClient
+            if (typeof lanClient[command] === 'function') {
+                // Chamar metodo diretamente se existir (ex: setSlot, pausePrint, etc)
+                const args = Array.isArray(parameters) ? parameters : (parameters ? [parameters] : [])
+                const result = lanClient[command](...args)
+                return res.send({ success: true, msgid: result })
+            }
+            // Fallback: enviar comando generico
+            const msgid = lanClient.sendCommand(command, parameters || {})
+            return res.send({ success: true, msgid })
+        } catch (error) {
+            console.error('Error sending Anycubic command:', error)
+            return res.status(500).send({ error: error.message || 'Error sending command' })
+        }
     }
 
     return res.status(400).send('Unsupported printer type')

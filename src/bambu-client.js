@@ -380,8 +380,30 @@ function createBambuClient(config) {
             }
 
             // Atualizar AMS (se presente)
-            if (data.ams && data.ams.ams) {
-                deviceData.ams.data = data.ams.ams || [];
+            // Os dados do AMS vêm dentro de data.print.ams
+            // AMS regular: data.print.ams.ams é um array de unidades AMS
+            // AMS Lite: mesma estrutura
+            if (data.print?.ams) {
+                // Log para debug - remover após resolver
+                console.log('> [BAMBU AMS DEBUG] ams:', JSON.stringify(data.print.ams, null, 2));
+
+                if (data.print.ams.ams) {
+                    deviceData.ams.data = data.print.ams.ams || [];
+                }
+
+                // Capturar tray_now (indica qual tray está ativo)
+                // 254 = external spool, 255 = nenhum, 0-15 = tray do AMS
+                if (data.print.ams.tray_now !== undefined) {
+                    deviceData.ams.trayNow = data.print.ams.tray_now;
+                }
+            }
+
+            // Atualizar external spool (vt_tray)
+            // vt_tray é o spool externo usado quando não há AMS ou para filamento manual
+            // Os dados vêm dentro de data.print.vt_tray
+            if (data.print?.vt_tray) {
+                console.log('> [BAMBU VT_TRAY DEBUG] vt_tray:', JSON.stringify(data.print.vt_tray, null, 2));
+                deviceData.externalSpool = [data.print.vt_tray];
             }
 
             // Atualizar erros HMS
