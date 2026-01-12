@@ -3,7 +3,6 @@
  * Bootstrap e inicializacao dos servicos
  */
 
-import { initGo2rtcIfManaged } from './go2rtc-manager.js'
 import { loadConfiguration } from './services/remote-api.js'
 import { initializePrinters, startPrinterSync, stopPrinterSync, disconnectAllPrinters } from './services/printer-manager.js'
 import { createServer } from './api/server.js'
@@ -14,9 +13,6 @@ import { destroyAllAgents } from './utils/http-agents.js'
  */
 async function main() {
     console.log('> Starting application...')
-
-    // Inicializar go2rtc se gerenciado
-    await initGo2rtcIfManaged()
 
     // Carregar configuracao da API remota
     const config = await loadConfiguration()
