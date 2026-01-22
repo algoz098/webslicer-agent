@@ -90,7 +90,7 @@ describe('print routes', () => {
             const response = await request(app).get('/print/gcode/media123/192.168.1.100')
 
             expect(response.status).toBe(400)
-            expect(response.text).toContain('Creality printers require .gcode files')
+            expect(response.text).toContain('Creality printers require .gcode or .gcode.3mf files')
         })
 
         it('should return 400 for invalid file type on Bambu printer', async () => {

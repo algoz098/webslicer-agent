@@ -144,7 +144,9 @@ function captureImageInternal(ipAddress, accessCode) {
             // Parsear header quando temos dados suficientes
             if (!headerParsed && totalLength >= 16) {
                 const headerBuffer = Buffer.concat(chunks)
-                expectedPayloadSize = headerBuffer.readUInt32LE(0)
+                // Ler apenas 3 bytes para o tamanho do payload (alinhado com ha-bambulab)
+                // O header de 16 bytes tem: bytes 0-2 = tamanho, bytes 3-15 = reservado/flags
+                expectedPayloadSize = headerBuffer.readUIntLE(0, 3)
 
                 // Limpar chunks e adicionar dados apos header
                 chunks.length = 0

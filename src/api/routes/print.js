@@ -43,17 +43,20 @@ router.get('/gcode/:mediaId/:printerHost', async (req, res) => {
     console.log(JSON.stringify(mediaInfo, null, 2))
 
     const fileName = (mediaInfo?.name || mediaInfo?.originalname || '').toLowerCase()
-    const isGcode = fileName.endsWith('.gcode')
-    const is3mf = fileName.endsWith('.3mf')
+    const isGcode3mf = fileName.endsWith('.gcode.3mf')
+    const isGcode = fileName.endsWith('.gcode') && !isGcode3mf
+    const is3mf = fileName.endsWith('.3mf') && !isGcode3mf
+    const isCrealityPrinter = isK1NativePrinter(printer.type) || isCrealityKlipperPrinter(printer.type)
 
     // Validar tipo de arquivo
-    if (isK1NativePrinter(printer.type) || isCrealityKlipperPrinter(printer.type)) {
-        if (!isGcode) {
-            return res.status(400).send('Invalid media type: Creality printers require .gcode files')
+    // K1/K1 Max aceitam .gcode e .gcode.3mf diretamente
+    if (isCrealityPrinter) {
+        if (!isGcode && !isGcode3mf) {
+            return res.status(400).send('Invalid media type: Creality printers require .gcode or .gcode.3mf files')
         }
     } else if (isBambuPrinter(printer.type)) {
-        if (!is3mf) {
-            return res.status(400).send('Invalid media type: Bambu printers require .3mf files')
+        if (!is3mf && !isGcode3mf) {
+            return res.status(400).send('Invalid media type: Bambu printers require .3mf or .gcode.3mf files')
         }
     } else {
         return res.status(400).send('Unsupported printer type')
@@ -65,6 +68,7 @@ router.get('/gcode/:mediaId/:printerHost', async (req, res) => {
         await downloadMedia(mediaId, tempFilePath)
         console.log('> media data:', mediaInfo)
 
+        // Impressoras K1/K1 Max aceitam .gcode e .gcode.3mf diretamente
         if (isK1NativePrinter(printer.type)) {
             await handleK1NativePrint(printer, mediaInfo, tempFilePath, res)
         } else if (isCrealityKlipperPrinter(printer.type)) {
