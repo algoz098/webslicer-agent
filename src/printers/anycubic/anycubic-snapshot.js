@@ -60,6 +60,12 @@ export function startAnycubicSnapshotCapture(printer) {
     // Limpar intervalo anterior
     stopAnycubicSnapshotCapture(printer)
 
+    // Verificar se a camera esta habilitada para esta impressora
+    if (printer.camera === false) {
+        console.log(`> Skipping snapshot capture for Anycubic printer ${printer.name}: camera disabled`)
+        return
+    }
+
     // Captura inicial
     captureSnapshot(printer)
 

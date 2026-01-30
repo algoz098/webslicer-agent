@@ -5,6 +5,7 @@
 import { captureBambuSnapshot } from '../../bambu-camera.js'
 import { createSnapshotCache } from '../../utils/snapshot-cache.js'
 import { SNAPSHOT } from '../../config/constants.js'
+import { publishCameraFrame, isSocketConnected } from '../../services/backend-socket.js'
 
 // Cache de snapshots Bambu
 const bambuCache = createSnapshotCache('Bambu')
@@ -28,6 +29,12 @@ export function startBambuSnapshotCapture(printer) {
     // Limpar timeout anterior
     stopSnapshotCapture(printer)
 
+    // Verificar se a camera esta habilitada para esta impressora
+    if (printer.camera === false) {
+        console.log(`> Skipping snapshot capture for Bambu printer ${printer.name}: camera disabled`)
+        return
+    }
+
     console.log(`> Starting automatic snapshot capture for Bambu printer: ${printer.name}`)
 
     const captureSnapshot = async () => {
@@ -38,6 +45,17 @@ export function startBambuSnapshotCapture(printer) {
         try {
             const imageData = await captureBambuSnapshot(printer.host, printer.accessCode)
             bambuCache.recordSuccess(printer.host, imageData, printer.name)
+
+            // Publicar frame via Socket.io para subscribers
+            const socketConnected = isSocketConnected()
+            console.log(`[Bambu] Snapshot captured for ${printer.name}, socket connected: ${socketConnected}`)
+            if (socketConnected) {
+                publishCameraFrame(printer.host, imageData, { printerName: printer.name }).catch(error => {
+                    console.error(`[Bambu] Failed to publish frame for ${printer.name}:`, error.message)
+                })
+            } else {
+                console.log(`[Bambu] Skipping publish - socket not connected`)
+            }
         } catch (error) {
             bambuCache.recordFailure(printer.host, printer.name, error)
         }

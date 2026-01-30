@@ -7,6 +7,7 @@ import { loadConfiguration } from './services/remote-api.js'
 import { initializePrinters, startPrinterSync, stopPrinterSync, disconnectAllPrinters } from './services/printer-manager.js'
 import { createServer } from './api/server.js'
 import { destroyAllAgents } from './utils/http-agents.js'
+import { initializeSocket, disconnectSocket } from './services/backend-socket.js'
 
 /**
  * Funcao principal de inicializacao
@@ -17,6 +18,15 @@ async function main() {
     // Carregar configuracao da API remota
     const config = await loadConfiguration()
     console.log(`> Loaded ${config.printers.length} printers`)
+
+    // Inicializar conexao Socket.io com backend para streaming em tempo real
+    try {
+        await initializeSocket(config.token)
+        console.log('> Socket.io connection established')
+    } catch (error) {
+        console.error('> Failed to initialize Socket.io:', error.message)
+        console.log('> Continuing without real-time updates...')
+    }
 
     // Inicializar conexoes com impressoras
     await initializePrinters(config.printers)
@@ -55,6 +65,7 @@ const gracefulShutdown = () => {
     console.log('> Shutting down gracefully...')
     stopPrinterSync()
     disconnectAllPrinters()
+    disconnectSocket()
     destroyAllAgents()
     process.exit(0)
 }

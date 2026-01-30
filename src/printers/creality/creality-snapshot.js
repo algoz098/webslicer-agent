@@ -7,6 +7,7 @@ import { createSnapshotCache } from '../../utils/snapshot-cache.js'
 import { SNAPSHOT } from '../../config/constants.js'
 import { cameraSemaphore } from '../../utils/semaphore.js'
 import { captureK2Snapshot as captureK2SnapshotNative, disconnect as disconnectNative } from './k2-snapshot-native.js'
+import { publishCameraFrame, isSocketConnected } from '../../services/backend-socket.js'
 
 // Cache de snapshots K2
 const k2Cache = createSnapshotCache('K2')
@@ -42,6 +43,12 @@ async function captureSnapshot(printer) {
 export async function startK2SnapshotCapture(printer) {
     stopSnapshotCapture(printer)
 
+    // Verificar se a camera esta habilitada para esta impressora
+    if (printer.camera === false) {
+        console.log(`> Skipping snapshot capture for K2 printer ${printer.name}: camera disabled`)
+        return
+    }
+
     console.log(`> Starting automatic snapshot capture for K2 printer: ${printer.name}`)
     console.log(`> Usando WebRTC nativo (werift)`)
 
@@ -65,6 +72,17 @@ export async function startK2SnapshotCapture(printer) {
             try {
                 const imageData = await captureSnapshot(printer)
                 k2Cache.recordSuccess(printer.host, imageData, printer.name)
+
+                // Publicar frame via Socket.io para subscribers
+                const socketConnected = isSocketConnected()
+                console.log(`[K2] Snapshot captured for ${printer.name}, socket connected: ${socketConnected}`)
+                if (socketConnected) {
+                    publishCameraFrame(printer.host, imageData, { printerName: printer.name }).catch(error => {
+                        console.error(`[K2] Failed to publish frame for ${printer.name}:`, error.message)
+                    })
+                } else {
+                    console.log(`[K2] Skipping publish - socket not connected`)
+                }
 
                 const failureInfo = k2Cache.getFailureInfo(printer.host)
                 if (failureInfo.count > 0) {
