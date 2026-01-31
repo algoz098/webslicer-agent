@@ -5,6 +5,8 @@
 
 import WebSocket from 'ws'
 import { createReconnectManager } from '../../utils/reconnect-manager.js'
+import { addPrinterMessage, MESSAGE_TYPES, MESSAGE_SEVERITY } from '../../services/printer-messages.js'
+import { startK1SnapshotCapture, stopK1SnapshotCapture } from './k1-snapshot.js'
 
 // Estados mapeados do protocolo nativo para o formato padrao
 const STATUS_MAP = {
@@ -15,6 +17,9 @@ const STATUS_MAP = {
     4: 'ERROR',
     5: 'CANCELLED',
 }
+
+// Armazena ultimo erro processado para evitar duplicatas
+const lastProcessedK1NativeError = new Map()
 
 /**
  * Processa mensagem de status do WebSocket nativo
@@ -98,6 +103,77 @@ function processNativeStatus(printer, data) {
     if (data.fanSpeed !== undefined) {
         printer.state.fanSpeed = data.fanSpeed / 100
     }
+
+    // Processar erros de status
+    processK1NativeErrors(printer, data)
+}
+
+/**
+ * Processa e captura erros de status da impressora K1 Native
+ * @param {Object} printer - Referencia da impressora
+ * @param {Object} data - Dados recebidos do WebSocket
+ */
+function processK1NativeErrors(printer, data) {
+    // Verificar erro pelo status (printStatus ou state = 4 significa ERROR)
+    const errorStatus = data.printStatus === 4 || data.state === 4
+
+    if (errorStatus) {
+        const errorKey = `status:ERROR:${data.errorCode || ''}`
+        const lastError = lastProcessedK1NativeError.get(printer.host)
+
+        if (lastError !== errorKey) {
+            lastProcessedK1NativeError.set(printer.host, errorKey)
+            addPrinterMessage(printer, {
+                type: MESSAGE_TYPES.ERROR,
+                severity: MESSAGE_SEVERITY.HIGH,
+                code: data.errorCode ? `ERROR_${data.errorCode}` : 'PRINT_ERROR',
+                message: data.errorMessage || data.error || 'Print error occurred',
+                source: 'native_status',
+            })
+        }
+    }
+
+    // Verificar campo errorCode diretamente
+    if (data.errorCode !== undefined && data.errorCode !== 0) {
+        const errorKey = `errorCode:${data.errorCode}`
+        const lastError = lastProcessedK1NativeError.get(printer.host)
+
+        if (lastError !== errorKey) {
+            lastProcessedK1NativeError.set(printer.host, errorKey)
+            addPrinterMessage(printer, {
+                type: MESSAGE_TYPES.ERROR,
+                severity: MESSAGE_SEVERITY.HIGH,
+                code: `ERROR_${data.errorCode}`,
+                message: data.errorMessage || data.error || `Printer error code: ${data.errorCode}`,
+                source: 'native_error',
+            })
+        }
+    }
+
+    // Verificar campo error ou errorMessage diretamente
+    if (data.error && typeof data.error === 'string' && data.error.trim()) {
+        const errorKey = `error:${data.error}`
+        const lastError = lastProcessedK1NativeError.get(printer.host)
+
+        if (lastError !== errorKey) {
+            lastProcessedK1NativeError.set(printer.host, errorKey)
+            addPrinterMessage(printer, {
+                type: MESSAGE_TYPES.ERROR,
+                severity: MESSAGE_SEVERITY.HIGH,
+                code: 'NATIVE_ERROR',
+                message: data.error,
+                source: 'native_message',
+            })
+        }
+    }
+}
+
+/**
+ * Limpa o cache de erros processados para uma impressora K1 Native
+ * @param {string} host - Host da impressora
+ */
+export function clearK1NativeErrorCache(host) {
+    lastProcessedK1NativeError.delete(host)
 }
 
 /**
@@ -137,6 +213,10 @@ export async function connectToK1Native(printer) {
             console.log(`Connected to K1 native at ${printer.host}:9999`)
             printer.reconnectManager.resetAttempts()
             printer.ws = ws
+
+            // Iniciar captura automatica de snapshots
+            startK1SnapshotCapture(printer)
+
             resolve(printer)
         })
 
@@ -151,6 +231,13 @@ export async function connectToK1Native(printer) {
 
         ws.on('error', (error) => {
             console.error(`K1 native WebSocket error for ${printer.name}:`, error.message)
+            addPrinterMessage(printer, {
+                type: MESSAGE_TYPES.ERROR,
+                severity: MESSAGE_SEVERITY.HIGH,
+                message: `WebSocket connection error: ${error.message}`,
+                source: 'connection',
+                details: { errorCode: error.code },
+            })
             reject(error)
         })
 
@@ -169,6 +256,9 @@ export async function connectToK1Native(printer) {
  * @param {Object} printer - Dados da impressora
  */
 export function disconnectK1Native(printer) {
+    // Parar captura de snapshots
+    stopK1SnapshotCapture(printer)
+
     if (printer.reconnectManager) {
         printer.reconnectManager.stop()
     }

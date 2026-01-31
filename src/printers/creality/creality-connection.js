@@ -7,6 +7,7 @@ import axios from 'axios'
 import { createReconnectManager } from '../../utils/reconnect-manager.js'
 import { startK2SnapshotCapture, stopSnapshotCapture } from './creality-snapshot.js'
 import { TIMEOUTS } from '../../config/constants.js'
+import { addPrinterMessage, MESSAGE_TYPES, MESSAGE_SEVERITY } from '../../services/printer-messages.js'
 
 /**
  * Busca estado inicial da impressora via HTTP
@@ -16,7 +17,7 @@ import { TIMEOUTS } from '../../config/constants.js'
  */
 async function fetchInitialState(host, token) {
     const response = await axios.get(
-        `http://${host}:7125/printer/objects/query?print_stats&extruder&heater_bed&fan&heater_fan&temperature_sensor&display_status&output_pin&virtual_sdcard`,
+        `http://${host}:7125/printer/objects/query?print_stats&extruder&heater_bed&fan&heater_fan&temperature_sensor&display_status&output_pin&virtual_sdcard&webhooks&idle_timeout&pause_resume&gcode&custom_macro&fan_feedback&motor_control&prtouch_v3&filament_switch_sensor&box`,
         { params: { token }, timeout: TIMEOUTS.HTTP_REQUEST_MS }
     )
     return response.data
@@ -48,6 +49,149 @@ function calculateProgressAndTime(printStats, virtualSdProgress, currentState) {
     }
 
     return { progress, timeRemaining }
+}
+
+// Armazena ultimo erro processado para evitar duplicatas
+const lastProcessedError = new Map()
+
+/**
+ * Processa e captura erros de status da impressora Klipper
+ * @param {Object} printer - Referencia da impressora
+ * @param {Object} status - Status recebido (print_stats, webhooks, etc)
+ */
+function processKlipperErrors(printer, status) {
+    const printStats = status.print_stats
+    const webhooks = status.webhooks
+
+    // Verificar erro no print_stats.message
+    if (printStats?.message && printStats.message.trim()) {
+        const errorKey = `print_stats:${printStats.message}`
+        const lastError = lastProcessedError.get(printer.host)
+
+        if (lastError !== errorKey) {
+            lastProcessedError.set(printer.host, errorKey)
+            addPrinterMessage(printer, {
+                type: MESSAGE_TYPES.ERROR,
+                severity: MESSAGE_SEVERITY.HIGH,
+                code: 'PRINT_ERROR',
+                message: printStats.message,
+                source: 'print_stats',
+            })
+        }
+    }
+
+    // Verificar estado de erro no webhooks
+    if (webhooks?.state === 'error' || webhooks?.state === 'shutdown') {
+        const errorKey = `webhooks:${webhooks.state}:${webhooks.state_message || ''}`
+        const lastError = lastProcessedError.get(printer.host)
+
+        if (lastError !== errorKey) {
+            lastProcessedError.set(printer.host, errorKey)
+            addPrinterMessage(printer, {
+                type: MESSAGE_TYPES.ERROR,
+                severity: webhooks.state === 'shutdown' ? MESSAGE_SEVERITY.CRITICAL : MESSAGE_SEVERITY.HIGH,
+                code: webhooks.state.toUpperCase(),
+                message: webhooks.state_message || `Printer in ${webhooks.state} state`,
+                source: 'webhooks',
+            })
+        }
+    }
+
+    // Verificar se print_stats.state e ERROR
+    if (printStats?.state?.toUpperCase() === 'ERROR') {
+        const errorKey = `state:ERROR:${printStats.message || ''}`
+        const lastError = lastProcessedError.get(printer.host)
+
+        if (lastError !== errorKey) {
+            lastProcessedError.set(printer.host, errorKey)
+            addPrinterMessage(printer, {
+                type: MESSAGE_TYPES.ERROR,
+                severity: MESSAGE_SEVERITY.HIGH,
+                code: 'PRINT_STATE_ERROR',
+                message: printStats.message || 'Print failed with error',
+                source: 'print_stats',
+            })
+        }
+    }
+
+    // Verificar erro no motor_control (K2 Plus)
+    const motorControl = status.motor_control
+    if (motorControl?.motor_ready === false) {
+        const errorKey = 'motor_control:motor_not_ready'
+        const lastError = lastProcessedError.get(printer.host)
+
+        if (lastError !== errorKey) {
+            lastProcessedError.set(printer.host, errorKey)
+            addPrinterMessage(printer, {
+                type: MESSAGE_TYPES.ERROR,
+                severity: MESSAGE_SEVERITY.HIGH,
+                code: 'MOTOR_NOT_READY',
+                message: 'Motor is not ready - check for mechanical issues',
+                source: 'motor_control',
+            })
+        }
+    }
+
+    // Verificar erro no sistema de corte (K2 Plus CFS)
+    if (motorControl?.cut?.state === false) {
+        const errorKey = 'motor_control:cut_error'
+        const lastError = lastProcessedError.get(printer.host)
+
+        if (lastError !== errorKey) {
+            lastProcessedError.set(printer.host, errorKey)
+            addPrinterMessage(printer, {
+                type: MESSAGE_TYPES.ERROR,
+                severity: MESSAGE_SEVERITY.HIGH,
+                code: 'CUT_SYSTEM_ERROR',
+                message: 'Cutting system error - check CFS cutter mechanism',
+                source: 'motor_control',
+            })
+        }
+    }
+
+    // Verificar erro de conexao do CFS box
+    const box = status.box
+    if (box?.state && box.state !== 'connect' && box.state !== 'None') {
+        const errorKey = `box:state:${box.state}`
+        const lastError = lastProcessedError.get(printer.host)
+
+        if (lastError !== errorKey) {
+            lastProcessedError.set(printer.host, errorKey)
+            addPrinterMessage(printer, {
+                type: MESSAGE_TYPES.WARNING,
+                severity: MESSAGE_SEVERITY.MEDIUM,
+                code: 'CFS_BOX_STATE',
+                message: `CFS box state: ${box.state}`,
+                source: 'box',
+            })
+        }
+    }
+
+    // Verificar erro de retomada de impressao
+    const pauseResume = status.pause_resume
+    if (pauseResume?.resume_err === true) {
+        const errorKey = 'pause_resume:resume_err'
+        const lastError = lastProcessedError.get(printer.host)
+
+        if (lastError !== errorKey) {
+            lastProcessedError.set(printer.host, errorKey)
+            addPrinterMessage(printer, {
+                type: MESSAGE_TYPES.ERROR,
+                severity: MESSAGE_SEVERITY.HIGH,
+                code: 'RESUME_ERROR',
+                message: 'Error resuming print - manual intervention required',
+                source: 'pause_resume',
+            })
+        }
+    }
+}
+
+/**
+ * Limpa o cache de erros processados para uma impressora
+ * @param {string} host - Host da impressora
+ */
+export function clearKlipperErrorCache(host) {
+    lastProcessedError.delete(host)
 }
 
 /**
@@ -93,6 +237,71 @@ function processInitialState(printer, data) {
         currentLayer: status.display_status?.current_layer || printStats.current_layer || undefined,
         totalLayers: status.display_status?.total_layer || printStats.total_layer || undefined,
     }
+
+    // Processar erros de status na conexao inicial
+    processKlipperErrors(printer, status)
+}
+
+// Armazena ultimas respostas de gcode processadas para evitar duplicatas
+const lastGcodeResponse = new Map()
+
+// Padroes de erro comuns em respostas de gcode
+const GCODE_ERROR_PATTERNS = [
+    /error/i,
+    /failed/i,
+    /fault/i,
+    /blocked/i,
+    /shutter/i,
+    /bucket/i,
+    /jam/i,
+    /stuck/i,
+    /timeout/i,
+    /abort/i,
+    /emergency/i,
+    /thermal/i,
+    /runaway/i,
+]
+
+/**
+ * Processa respostas de gcode recebidas via WebSocket
+ * Captura mensagens de erro que podem conter informacoes importantes
+ * @param {Object} printer - Referencia da impressora
+ * @param {Array} params - Parametros da notificacao
+ */
+function processGcodeResponse(printer, params) {
+    if (!params || !Array.isArray(params)) return
+
+    for (const response of params) {
+        if (typeof response !== 'string') continue
+
+        // Verificar se a resposta contem algum padrao de erro
+        const isError = GCODE_ERROR_PATTERNS.some((pattern) => pattern.test(response))
+
+        if (isError) {
+            const errorKey = `gcode:${response.substring(0, 100)}`
+            const lastError = lastGcodeResponse.get(printer.host)
+
+            if (lastError !== errorKey) {
+                lastGcodeResponse.set(printer.host, errorKey)
+                console.log(`[K2] Gcode error detected for ${printer.name}: ${response}`)
+                addPrinterMessage(printer, {
+                    type: MESSAGE_TYPES.ERROR,
+                    severity: MESSAGE_SEVERITY.HIGH,
+                    code: 'GCODE_ERROR',
+                    message: response,
+                    source: 'gcode_response',
+                })
+            }
+        }
+    }
+}
+
+/**
+ * Limpa o cache de respostas gcode processadas
+ * @param {string} host - Host da impressora
+ */
+export function clearGcodeResponseCache(host) {
+    lastGcodeResponse.delete(host)
 }
 
 /**
@@ -170,6 +379,9 @@ function processStatusUpdate(printer, status) {
     if (status.box) {
         processCfsData(printer, status.box)
     }
+
+    // Processar erros de status em tempo real
+    processKlipperErrors(printer, status)
 }
 
 /**
@@ -387,6 +599,8 @@ function getSubscriptionPayload() {
                 'temperature_sensor chamber_temp': null,
                 // CFS (Creality Filament System) - Multi Color Box
                 box: null,
+                // Motor control status (K2 Plus)
+                motor_control: null,
             },
         },
     }
@@ -424,6 +638,13 @@ export async function connectToCrealityPrinter(printer) {
         const tokenResponse = await axios.get(tokenUrl)
         token = tokenResponse.data.result
     } catch (error) {
+        addPrinterMessage(printer, {
+            type: MESSAGE_TYPES.ERROR,
+            severity: MESSAGE_SEVERITY.HIGH,
+            message: `Failed to get authentication token: ${error.message}`,
+            source: 'connection',
+            details: { url: tokenUrl },
+        })
         throw new Error(`Failed to get oneshot token from ${printer.host}: ${error.message}`)
     }
 
@@ -432,6 +653,12 @@ export async function connectToCrealityPrinter(printer) {
     try {
         data = await fetchInitialState(printer.host, token)
     } catch (error) {
+        addPrinterMessage(printer, {
+            type: MESSAGE_TYPES.ERROR,
+            severity: MESSAGE_SEVERITY.HIGH,
+            message: `Failed to query printer state: ${error.message}`,
+            source: 'connection',
+        })
         throw new Error(`Failed to query printer objects from ${printer.host}: ${error.message}`)
     }
 
@@ -458,6 +685,18 @@ export async function connectToCrealityPrinter(printer) {
                 const message = JSON.parse(data)
                 if (message.method === 'notify_status_update' && message.params?.[0]) {
                     processStatusUpdate(printer, message.params[0])
+                } else if (message.method === 'notify_gcode_response') {
+                    // Processa respostas de gcode que podem conter erros
+                    processGcodeResponse(printer, message.params)
+                } else if (message.method === 'notify_klippy_shutdown') {
+                    // Klipper entrou em shutdown - erro critico
+                    addPrinterMessage(printer, {
+                        type: MESSAGE_TYPES.ERROR,
+                        severity: MESSAGE_SEVERITY.CRITICAL,
+                        code: 'KLIPPY_SHUTDOWN',
+                        message: message.params?.[0] || 'Klipper has shutdown',
+                        source: 'klippy',
+                    })
                 }
             } catch (error) {
                 console.error('Error parsing message:', error)
@@ -466,6 +705,13 @@ export async function connectToCrealityPrinter(printer) {
 
         ws.on('error', (error) => {
             console.error(`WebSocket error for ${printer.name}:`, error)
+            addPrinterMessage(printer, {
+                type: MESSAGE_TYPES.ERROR,
+                severity: MESSAGE_SEVERITY.HIGH,
+                message: `WebSocket connection error: ${error.message}`,
+                source: 'connection',
+                details: { errorCode: error.code },
+            })
             reject(error)
         })
 

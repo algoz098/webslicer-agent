@@ -8,6 +8,15 @@ import { getPrinters, getPrinterByHost, getPrinterSnapshot, isSnapshotValid } fr
 import { isBambuPrinter, isK1NativePrinter, isCrealityKlipperPrinter, isAnycubicLanPrinter, TIMEOUTS } from '../../config/constants.js'
 import { cameraHttpAgent } from '../../utils/http-agents.js'
 import { getAnycubicLanClient } from '../../printers/anycubic/anycubic-connection.js'
+import {
+    getPrinterMessages,
+    getAllMessages,
+    removeMessage,
+    clearPrinterMessages,
+    acknowledgeMessage,
+    getUnacknowledgedCount,
+    getTotalUnacknowledgedCount,
+} from '../../services/printer-messages.js'
 
 const router = Router()
 
@@ -19,7 +28,17 @@ router.get('/', (_req, res) => {
     if (!printers || !Array.isArray(printers)) {
         return res.status(503).send('Printers not loaded yet')
     }
-    res.send(printers)
+    // Sanitizar dados para evitar referencias circulares (ws, reconnectManager, etc)
+    const sanitizedPrinters = printers.map(printer => ({
+        type: printer.type,
+        model: printer.model,
+        name: printer.name,
+        host: printer.host,
+        serial: printer.serial,
+        state: printer.state,
+        _id: printer._id,
+    }))
+    res.send(sanitizedPrinters)
 })
 
 /**
@@ -76,15 +95,62 @@ router.post('/execute', (req, res) => {
             return res.status(503).send('Printer not connected')
         }
         try {
-            const commandData = {
-                [command]: {
-                    sequence_id: String(Date.now()),
-                    command: command,
-                    ...parameters,
-                },
+            let commandData
+
+            // Tratamento especial para setSlot (AMS filament setting)
+            if (command === 'setSlot') {
+                // parameters: [slotIndex, color, materialType, boxId]
+                const [slotIndex, color, materialType] = parameters
+
+                // Calcular ams_id e slot_id a partir do slotIndex
+                // Para A1/A1 Mini: slot 254 = external spool, slots 0-3 = AMS Lite (ams_id=0)
+                let amsId = 0
+                let slotId = slotIndex
+
+                if (slotIndex === 254) {
+                    // External spool
+                    amsId = 255
+                    slotId = 0
+                } else if (slotIndex >= 4) {
+                    // Multiplos AMS: slot 0-3 = AMS 0, slot 4-7 = AMS 1, etc
+                    amsId = Math.floor(slotIndex / 4)
+                    slotId = slotIndex % 4
+                }
+
+                // Converter cor RGB para formato hex RRGGBBAA
+                const r = (color.r || 0).toString(16).padStart(2, '0')
+                const g = (color.g || 0).toString(16).padStart(2, '0')
+                const b = (color.b || 0).toString(16).padStart(2, '0')
+                const colorHex = `${r}${g}${b}FF`.toUpperCase()
+
+                commandData = {
+                    print: {
+                        command: 'ams_filament_setting',
+                        sequence_id: String(Date.now()),
+                        ams_id: amsId,
+                        slot_id: slotId,
+                        tray_id: slotId,
+                        tray_info_idx: '',
+                        setting_id: '',
+                        tray_color: colorHex,
+                        tray_type: materialType || 'PLA',
+                        nozzle_temp_min: 190,
+                        nozzle_temp_max: 230,
+                    },
+                }
+            } else {
+                // Comandos genericos
+                commandData = {
+                    [command]: {
+                        sequence_id: String(Date.now()),
+                        command: command,
+                        ...(typeof parameters === 'object' && !Array.isArray(parameters) ? parameters : {}),
+                    },
+                }
             }
+
             printer.connection.sendCommand(commandData)
-            return res.send('ok')
+            return res.send({ success: true, command: command })
         } catch (error) {
             console.error('Error sending command:', error)
             return res.status(500).send('Error sending command')
@@ -95,13 +161,23 @@ router.post('/execute', (req, res) => {
         if (!printer.ws) {
             return res.status(503).send('Printer WebSocket not connected')
         }
+
+        // K2 CFS nao suporta configuracao de slots via software
+        // Os slots sao detectados automaticamente pelo hardware RFID
+        if (command === 'setSlot' && printer.type === 'k2') {
+            return res.status(400).send({
+                error: 'CFS slot configuration not supported',
+                message: 'K2 CFS slots are configured automatically via RFID detection. Manual configuration is not available.',
+            })
+        }
+
         printer.ws.send(JSON.stringify({
             method: command,
             params: parameters,
             jsonrpc: '2.0',
             id: Date.now(),
         }))
-        return res.send('ok')
+        return res.send({ success: true, command: command })
     }
 
     if (isAnycubicLanPrinter(printer.type)) {
@@ -159,8 +235,27 @@ router.get('/camera', async (req, res) => {
     res.setHeader('Access-Control-Allow-Credentials', 'true')
 
     try {
-        if (isK1NativePrinter(printer.type) || (isCrealityKlipperPrinter(printer.type) && printer.type !== 'k2')) {
-            // K1 nativo e K1 Klipper via HTTP MJPEG com agent reutilizavel
+        if (isK1NativePrinter(printer.type) || printer.type === 'k2' || isBambuPrinter(printer.type)) {
+            // K1, K2 e Bambu via cache de snapshots
+            const cachedSnapshot = getPrinterSnapshot(printer)
+
+            if (!cachedSnapshot) {
+                return res.status(404).send('No snapshot available for this printer')
+            }
+
+            if (!isSnapshotValid(cachedSnapshot)) {
+                return res.status(404).send('Snapshot too old - camera may be offline')
+            }
+
+            const snapshotAge = Date.now() - cachedSnapshot.timestamp
+            res.setHeader('X-Snapshot-Age-Ms', snapshotAge)
+            res.setHeader('X-Snapshot-Age-Seconds', Math.round(snapshotAge / 1000))
+            res.setHeader('X-Snapshot-Timestamp', cachedSnapshot.timestamp)
+            res.setHeader('X-Printer-Name', cachedSnapshot.printerName)
+
+            res.send(cachedSnapshot.data)
+        } else if (isCrealityKlipperPrinter(printer.type) && printer.type !== 'k2') {
+            // K1 Klipper via HTTP MJPEG com agent reutilizavel (fallback)
             const url = `http://${printer.host}:8080/?action=snapshot&timestamp=${Date.now()}`
             const proxy = http.get(url, {
                 agent: cameraHttpAgent,
@@ -186,25 +281,6 @@ router.get('/camera', async (req, res) => {
             req.on('close', () => {
                 proxy.destroy()
             })
-        } else if (printer.type === 'k2' || isBambuPrinter(printer.type)) {
-            // K2 e Bambu via cache
-            const cachedSnapshot = getPrinterSnapshot(printer)
-
-            if (!cachedSnapshot) {
-                return res.status(404).send('No snapshot available for this printer')
-            }
-
-            if (!isSnapshotValid(cachedSnapshot)) {
-                return res.status(404).send('Snapshot too old - camera may be offline')
-            }
-
-            const snapshotAge = Date.now() - cachedSnapshot.timestamp
-            res.setHeader('X-Snapshot-Age-Ms', snapshotAge)
-            res.setHeader('X-Snapshot-Age-Seconds', Math.round(snapshotAge / 1000))
-            res.setHeader('X-Snapshot-Timestamp', cachedSnapshot.timestamp)
-            res.setHeader('X-Printer-Name', cachedSnapshot.printerName)
-
-            res.send(cachedSnapshot.data)
         } else {
             return res.status(400).send('Camera not supported for this printer type')
         }
@@ -214,5 +290,90 @@ router.get('/camera', async (req, res) => {
     }
 })
 
-export default router
+// ============================================================================
+// Rotas de mensagens de erro
+// ============================================================================
 
+/**
+ * GET /printers/messages - Lista mensagens de erro
+ * Query params:
+ *   - host: IP da impressora (opcional, se nao informado retorna todas)
+ */
+router.get('/messages', (req, res) => {
+    const { host } = req.query
+
+    if (host) {
+        const messages = getPrinterMessages(host)
+        return res.json({
+            host,
+            messages,
+            unacknowledgedCount: getUnacknowledgedCount(host),
+        })
+    }
+
+    const messages = getAllMessages()
+    return res.json({
+        messages,
+        totalUnacknowledgedCount: getTotalUnacknowledgedCount(),
+    })
+})
+
+/**
+ * DELETE /printers/messages/:messageId - Remove uma mensagem
+ * Query params:
+ *   - host: IP da impressora (obrigatorio)
+ */
+router.delete('/messages/:messageId', (req, res) => {
+    const { messageId } = req.params
+    const { host } = req.query
+
+    if (!host) {
+        return res.status(400).json({ error: 'host query param is required' })
+    }
+
+    const removed = removeMessage(host, messageId)
+    if (!removed) {
+        return res.status(404).json({ error: 'Message not found' })
+    }
+
+    return res.json({ success: true, messageId })
+})
+
+/**
+ * DELETE /printers/messages - Limpa todas as mensagens de uma impressora
+ * Query params:
+ *   - host: IP da impressora (obrigatorio)
+ */
+router.delete('/messages', (req, res) => {
+    const { host } = req.query
+
+    if (!host) {
+        return res.status(400).json({ error: 'host query param is required' })
+    }
+
+    const count = clearPrinterMessages(host)
+    return res.json({ success: true, clearedCount: count })
+})
+
+/**
+ * PATCH /printers/messages/:messageId/acknowledge - Marca mensagem como lida
+ * Query params:
+ *   - host: IP da impressora (obrigatorio)
+ */
+router.patch('/messages/:messageId/acknowledge', (req, res) => {
+    const { messageId } = req.params
+    const { host } = req.query
+
+    if (!host) {
+        return res.status(400).json({ error: 'host query param is required' })
+    }
+
+    const acknowledged = acknowledgeMessage(host, messageId)
+    if (!acknowledged) {
+        return res.status(404).json({ error: 'Message not found' })
+    }
+
+    return res.json({ success: true, messageId })
+})
+
+export default router

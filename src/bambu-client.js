@@ -402,7 +402,6 @@ function createBambuClient(config) {
             // vt_tray é o spool externo usado quando não há AMS ou para filamento manual
             // Os dados vêm dentro de data.print.vt_tray
             if (data.print?.vt_tray) {
-                console.log('> [BAMBU VT_TRAY DEBUG] vt_tray:', JSON.stringify(data.print.vt_tray, null, 2));
                 deviceData.externalSpool = [data.print.vt_tray];
             }
 
@@ -410,6 +409,14 @@ function createBambuClient(config) {
             if (data.hms) {
                 deviceData.hms.errors = data.hms || [];
                 deviceData.hms.errorCount = Array.isArray(data.hms) ? data.hms.length : 0;
+            }
+
+            // Verificar print_error no payload
+            if (data.print?.print_error !== undefined) {
+                deviceData.printError = {
+                    on: data.print.print_error !== 0,
+                    error: data.print.print_error,
+                }
             }
 
         } catch (error) {

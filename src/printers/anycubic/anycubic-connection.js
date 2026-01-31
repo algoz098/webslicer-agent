@@ -12,6 +12,7 @@ import { createAnycubicCloudClient } from './anycubic-cloud-client.js'
 import { createAnycubicMqttClient, mapPrintStatus } from './anycubic-mqtt-client.js'
 import { discoverPrinters, createAnycubicLanClient, findPrinterCredentials } from './anycubic-lan-client.js'
 import { createReconnectManager } from '../../utils/reconnect-manager.js'
+import { addPrinterMessage, MESSAGE_TYPES, MESSAGE_SEVERITY } from '../../services/printer-messages.js'
 
 // Intervalo de polling em ms (5 minutos - usado como fallback quando MQTT ativo)
 const POLLING_INTERVAL_MS = 300000
@@ -87,6 +88,76 @@ function processAnycubicState(printerData) {
     return state
 }
 
+// Armazena ultimo erro processado para evitar duplicatas
+const lastProcessedAnycubicError = new Map()
+
+/**
+ * Processa e captura erros de status da impressora Anycubic
+ * @param {Object} printer - Referencia da impressora
+ * @param {Object} state - Estado processado da impressora
+ */
+function processAnycubicErrors(printer, state) {
+    // Verificar error_code
+    if (state.errorCode !== undefined && state.errorCode !== null && state.errorCode !== 0) {
+        const errorKey = `error:${state.errorCode}`
+        const lastError = lastProcessedAnycubicError.get(printer.host)
+
+        if (lastError !== errorKey) {
+            lastProcessedAnycubicError.set(printer.host, errorKey)
+            addPrinterMessage(printer, {
+                type: MESSAGE_TYPES.ERROR,
+                severity: MESSAGE_SEVERITY.HIGH,
+                code: `ERROR_${state.errorCode}`,
+                message: `Printer error code: ${state.errorCode}`,
+                source: 'error_code',
+            })
+        }
+    }
+
+    // Verificar pause_reason (pode indicar erro ou problema)
+    if (state.pauseReason !== undefined && state.pauseReason !== null && state.pauseReason !== 0) {
+        const pauseKey = `pause:${state.pauseReason}`
+        const lastError = lastProcessedAnycubicError.get(printer.host)
+
+        // So reportar se for diferente do erro atual
+        if (lastError !== pauseKey) {
+            lastProcessedAnycubicError.set(printer.host, pauseKey)
+            addPrinterMessage(printer, {
+                type: MESSAGE_TYPES.WARNING,
+                severity: MESSAGE_SEVERITY.MEDIUM,
+                code: `PAUSE_${state.pauseReason}`,
+                message: `Print paused: reason code ${state.pauseReason}`,
+                source: 'pause_reason',
+            })
+        }
+    }
+
+    // Verificar status ERROR
+    if (state.status === 'ERROR') {
+        const errorKey = `status:ERROR:${state.errorCode || ''}`
+        const lastError = lastProcessedAnycubicError.get(printer.host)
+
+        if (lastError !== errorKey) {
+            lastProcessedAnycubicError.set(printer.host, errorKey)
+            addPrinterMessage(printer, {
+                type: MESSAGE_TYPES.ERROR,
+                severity: MESSAGE_SEVERITY.HIGH,
+                code: 'PRINT_ERROR',
+                message: state.errorCode ? `Print error (code: ${state.errorCode})` : 'Print error occurred',
+                source: 'status',
+            })
+        }
+    }
+}
+
+/**
+ * Limpa o cache de erros processados para uma impressora Anycubic
+ * @param {string} host - Host da impressora
+ */
+export function clearAnycubicErrorCache(host) {
+    lastProcessedAnycubicError.delete(host)
+}
+
 /**
  * Processa dados do ACE (Multi Color Box)
  * @param {Array} aceData - Dados do ACE
@@ -151,6 +222,9 @@ async function pollPrinterStatus(printer) {
             // Mesclar com estado existente para nao perder dados do MQTT
             printer.state = { ...printer.state, ...newState }
 
+            // Processar erros de status
+            processAnycubicErrors(printer, newState)
+
             // Processar ACE se presente
             if (response.data.multi_color_box) {
                 printer.aceState = processAceState(response.data.multi_color_box)
@@ -160,6 +234,12 @@ async function pollPrinterStatus(printer) {
         }
     } catch (error) {
         console.error(`Failed to poll Anycubic printer ${printer.name}:`, error.message)
+        addPrinterMessage(printer, {
+            type: MESSAGE_TYPES.ERROR,
+            severity: MESSAGE_SEVERITY.MEDIUM,
+            message: `Failed to poll printer status: ${error.message}`,
+            source: 'polling',
+        })
         if (printer.state) {
             printer.state.online = false
         }
@@ -218,6 +298,8 @@ function setupMqttListeners(printer, mqttClient) {
         const meta = printer.meta || {}
         if (printerState.id === meta.anycubicPrinterId) {
             printer.state = { ...printer.state, ...printerState }
+            // Processar erros de status em tempo real
+            processAnycubicErrors(printer, printerState)
         }
     })
 
@@ -231,6 +313,8 @@ function setupMqttListeners(printer, mqttClient) {
             printer.state.currentLayer = projectState.currentLayer
             printer.state.totalLayers = projectState.totalLayers
             printer.state.status = projectState.status
+            // Processar erros de status em tempo real
+            processAnycubicErrors(printer, printer.state)
         }
     })
 
@@ -244,6 +328,12 @@ function setupMqttListeners(printer, mqttClient) {
 
     mqttClient.emitter.on('error', (error) => {
         console.error(`MQTT error for ${printer.name}:`, error.message)
+        addPrinterMessage(printer, {
+            type: MESSAGE_TYPES.ERROR,
+            severity: MESSAGE_SEVERITY.MEDIUM,
+            message: `Cloud MQTT error: ${error.message}`,
+            source: 'mqtt',
+        })
     })
 }
 
@@ -478,6 +568,8 @@ export async function connectToAnycubicPrinterLan(printer, options = {}) {
             info.status = info.state.toUpperCase()
         }
         printer.state = { ...printer.state, ...info }
+        // Processar erros de status
+        processAnycubicErrors(printer, printer.state)
         printer.reconnectManager?.resetAttempts()
     })
 
@@ -488,6 +580,8 @@ export async function connectToAnycubicPrinterLan(printer, options = {}) {
             statusData.status = statusData.state.toUpperCase()
         }
         printer.state = { ...printer.state, ...statusData }
+        // Processar erros de status
+        processAnycubicErrors(printer, printer.state)
         printer.reconnectManager?.resetAttempts()
     })
 
@@ -501,6 +595,8 @@ export async function connectToAnycubicPrinterLan(printer, options = {}) {
         printer.state.timeRemaining = work.remainingTime
         // Mapear state para status em maiusculo
         if (work.state) printer.state.status = work.state.toUpperCase()
+        // Processar erros de status
+        processAnycubicErrors(printer, printer.state)
         printer.reconnectManager?.resetAttempts()
     })
 
@@ -510,6 +606,13 @@ export async function connectToAnycubicPrinterLan(printer, options = {}) {
 
     lanClient.emitter.on('error', (error) => {
         console.error(`LAN error for ${printer.name}:`, error.message)
+        addPrinterMessage(printer, {
+            type: MESSAGE_TYPES.ERROR,
+            severity: MESSAGE_SEVERITY.HIGH,
+            message: `LAN connection error: ${error.message}`,
+            source: 'connection',
+            details: { errorCode: error.code },
+        })
         printer.reconnectManager?.scheduleReconnect()
     })
 
@@ -550,6 +653,12 @@ export async function connectToAnycubicPrinterLan(printer, options = {}) {
         return printer
     } catch (error) {
         console.error(`Failed to connect to ${printer.name} via LAN:`, error.message)
+        addPrinterMessage(printer, {
+            type: MESSAGE_TYPES.ERROR,
+            severity: MESSAGE_SEVERITY.HIGH,
+            message: `Failed to connect via LAN: ${error.message}`,
+            source: 'connection',
+        })
         throw error
     }
 }

@@ -9,6 +9,7 @@ import { getBambuSnapshot } from '../printers/bambu/bambu-snapshot.js'
 import { connectToCrealityPrinter, disconnectCrealityPrinter } from '../printers/creality/creality-connection.js'
 import { connectToK1Native, disconnectK1Native } from '../printers/creality/k1-native-connection.js'
 import { getK2Snapshot } from '../printers/creality/creality-snapshot.js'
+import { getK1Snapshot } from '../printers/creality/k1-snapshot.js'
 import { connectToAnycubicPrinter, disconnectAnycubicPrinter, getAnycubicSnapshot, connectToAnycubicPrinterLan, disconnectAnycubicPrinterLan } from '../printers/anycubic/index.js'
 import { remoteApi } from './remote-api.js'
 
@@ -225,6 +226,9 @@ export function getPrinterSnapshot(printer) {
     }
     if (printer.type === 'k2') {
         return getK2Snapshot(printer.host)
+    }
+    if (isK1NativePrinter(printer.type)) {
+        return getK1Snapshot(printer.host)
     }
     if (isAnycubicPrinter(printer.type)) {
         return getAnycubicSnapshot(printer.meta?.anycubicPrinterId)
