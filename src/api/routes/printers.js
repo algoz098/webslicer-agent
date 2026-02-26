@@ -8,6 +8,7 @@ import { getPrinters, getPrinterByHost, getPrinterSnapshot, isSnapshotValid } fr
 import { isBambuPrinter, isK1NativePrinter, isCrealityKlipperPrinter, isAnycubicLanPrinter, TIMEOUTS } from '../../config/constants.js'
 import { cameraHttpAgent } from '../../utils/http-agents.js'
 import { getAnycubicLanClient } from '../../printers/anycubic/anycubic-connection.js'
+import { pauseK1NativePrint, resumeK1NativePrint, cancelK1NativePrint } from '../../printers/creality/k1-native-connection.js'
 import {
     getPrinterMessages,
     getAllMessages,
@@ -71,7 +72,7 @@ router.get('/status', (req, res) => {
 /**
  * POST /printers/execute - Executa comando em uma impressora
  */
-router.post('/execute', (req, res) => {
+router.post('/execute', async (req, res) => {
     const { host: printerHost } = req.query
     if (!printerHost) return res.status(400).send('Bad request')
 
@@ -157,7 +158,32 @@ router.post('/execute', (req, res) => {
         }
     }
 
-    if (isK1NativePrinter(printer.type) || isCrealityKlipperPrinter(printer.type)) {
+    if (isK1NativePrinter(printer.type)) {
+        if (!printer.ws) {
+            return res.status(503).send('Printer WebSocket not connected')
+        }
+
+        try {
+            // K1 Native usa protocolo proprio, nao JSON-RPC
+            if (command === 'printer.print.pause') {
+                await pauseK1NativePrint(printer)
+                return res.send({ success: true, command: 'pause' })
+            } else if (command === 'printer.print.resume') {
+                await resumeK1NativePrint(printer)
+                return res.send({ success: true, command: 'resume' })
+            } else if (command === 'printer.print.cancel') {
+                await cancelK1NativePrint(printer)
+                return res.send({ success: true, command: 'cancel' })
+            } else {
+                return res.status(400).send({ error: 'Unsupported command for K1 Native', command })
+            }
+        } catch (error) {
+            console.error('Error sending K1 Native command:', error)
+            return res.status(500).send({ error: error.message || 'Error sending command' })
+        }
+    }
+
+    if (isCrealityKlipperPrinter(printer.type)) {
         if (!printer.ws) {
             return res.status(503).send('Printer WebSocket not connected')
         }

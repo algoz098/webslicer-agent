@@ -5,7 +5,7 @@
 import { Router } from 'express'
 import { BambuPrinter } from 'bambu-js'
 import { getPrinterByHost } from '../../services/printer-manager.js'
-import { isBambuPrinter, isK1NativePrinter, isCrealityKlipperPrinter } from '../../config/constants.js'
+import { isBambuPrinter, isK1NativePrinter, isCrealityKlipperPrinter, isAnycubicLanPrinter } from '../../config/constants.js'
 import {
     fetchMediaInfo,
     createTempFilePath,
@@ -15,6 +15,7 @@ import {
     uploadToK1Native,
 } from '../../services/file-service.js'
 import { startK1NativePrint } from '../../printers/creality/k1-native-connection.js'
+import { getAnycubicLanClient } from '../../printers/anycubic/anycubic-connection.js'
 
 const router = Router()
 
@@ -47,12 +48,14 @@ router.get('/gcode/:mediaId/:printerHost', async (req, res) => {
     const isGcode = fileName.endsWith('.gcode') && !isGcode3mf
     const is3mf = fileName.endsWith('.3mf') && !isGcode3mf
     const isCrealityPrinter = isK1NativePrinter(printer.type) || isCrealityKlipperPrinter(printer.type)
+    const isAnycubicLan = isAnycubicLanPrinter(printer.type)
 
     // Validar tipo de arquivo
     // K1/K1 Max aceitam .gcode e .gcode.3mf diretamente
-    if (isCrealityPrinter) {
+    // Anycubic aceita .gcode
+    if (isCrealityPrinter || isAnycubicLan) {
         if (!isGcode && !isGcode3mf) {
-            return res.status(400).send('Invalid media type: Creality printers require .gcode or .gcode.3mf files')
+            return res.status(400).send('Invalid media type: This printer requires .gcode or .gcode.3mf files')
         }
     } else if (isBambuPrinter(printer.type)) {
         if (!is3mf && !isGcode3mf) {
@@ -73,6 +76,8 @@ router.get('/gcode/:mediaId/:printerHost', async (req, res) => {
             await handleK1NativePrint(printer, mediaInfo, tempFilePath, res)
         } else if (isCrealityKlipperPrinter(printer.type)) {
             await handleCrealityPrint(printer, mediaInfo, tempFilePath, res)
+        } else if (isAnycubicLan) {
+            await handleAnycubicLanPrint(printer, mediaInfo, tempFilePath, res)
         } else {
             await handleBambuPrint(printer, mediaInfo, tempFilePath, res)
         }
@@ -135,6 +140,31 @@ async function handleCrealityPrint(printer, mediaInfo, tempFilePath, res) {
         console.error('Error uploading to Creality printer:', error)
         deleteTempFile(tempFilePath)
         return res.status(500).send('Error uploading file to printer')
+    }
+}
+
+/**
+ * Processa impressao em impressora Anycubic LAN
+ */
+async function handleAnycubicLanPrint(printer, mediaInfo, tempFilePath, res) {
+    let lanClient
+    try {
+        lanClient = getAnycubicLanClient(printer)
+    } catch (error) {
+        console.error('Error getting Anycubic LAN client:', error.message)
+        deleteTempFile(tempFilePath)
+        return res.status(503).send({ error: error.message || 'Printer LAN client not connected' })
+    }
+
+    try {
+        console.log(`> Uploading file to Anycubic LAN: ${mediaInfo.name}`)
+        await lanClient.uploadAndPrint(tempFilePath, mediaInfo.name, { startPrint: true })
+        deleteTempFile(tempFilePath)
+        return res.status(200).send({ success: true, message: 'print start requested' })
+    } catch (error) {
+        console.error('Error uploading to Anycubic LAN:', error)
+        deleteTempFile(tempFilePath)
+        return res.status(500).send({ error: error.message || 'Error uploading file to printer' })
     }
 }
 

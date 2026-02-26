@@ -14,11 +14,22 @@ vi.mock('../../../../src/config/constants.js', () => ({
     isBambuPrinter: vi.fn((type) => ['bambu', 'a1 mini 0.4', 'a1 0.4'].includes(type)),
     isK1NativePrinter: vi.fn((type) => type === 'k1'),
     isCrealityKlipperPrinter: vi.fn((type) => ['k1-klipper', 'k2'].includes(type)),
+    isAnycubicLanPrinter: vi.fn((type) => type === 'kobra3maxlan'),
     TIMEOUTS: { CAMERA_MS: 5000 },
 }))
 
 vi.mock('../../../../src/utils/http-agents.js', () => ({
     cameraHttpAgent: {},
+}))
+
+vi.mock('../../../../src/printers/anycubic/anycubic-connection.js', () => ({
+    getAnycubicLanClient: vi.fn(),
+}))
+
+vi.mock('../../../../src/printers/creality/k1-native-connection.js', () => ({
+    pauseK1NativePrint: vi.fn(),
+    resumeK1NativePrint: vi.fn(),
+    cancelK1NativePrint: vi.fn(),
 }))
 
 import { getPrinters, getPrinterByHost } from '../../../../src/services/printer-manager.js'
@@ -170,7 +181,7 @@ describe('printers routes', () => {
                 .send({ command: 'print', parameters: { param1: 'value1' } })
 
             expect(response.status).toBe(200)
-            expect(response.text).toBe('ok')
+            expect(response.body).toEqual({ success: true, command: 'print' })
             expect(mockSendCommand).toHaveBeenCalled()
         })
     })

@@ -19,6 +19,7 @@ vi.mock('../../../../src/config/constants.js', () => ({
     isBambuPrinter: vi.fn((type) => ['bambu', 'a1 mini 0.4', 'a1 0.4'].includes(type)),
     isK1NativePrinter: vi.fn((type) => type === 'k1'),
     isCrealityKlipperPrinter: vi.fn((type) => ['k1-klipper', 'k2'].includes(type)),
+    isAnycubicLanPrinter: vi.fn((type) => type === 'kobra3maxlan'),
 }))
 
 vi.mock('../../../../src/services/file-service.js', () => ({
@@ -32,6 +33,10 @@ vi.mock('../../../../src/services/file-service.js', () => ({
 
 vi.mock('../../../../src/printers/creality/k1-native-connection.js', () => ({
     startK1NativePrint: vi.fn(),
+}))
+
+vi.mock('../../../../src/printers/anycubic/anycubic-connection.js', () => ({
+    getAnycubicLanClient: vi.fn(),
 }))
 
 import { getPrinterByHost } from '../../../../src/services/printer-manager.js'
@@ -90,7 +95,7 @@ describe('print routes', () => {
             const response = await request(app).get('/print/gcode/media123/192.168.1.100')
 
             expect(response.status).toBe(400)
-            expect(response.text).toContain('Creality printers require .gcode or .gcode.3mf files')
+            expect(response.text).toContain('This printer requires .gcode or .gcode.3mf files')
         })
 
         it('should return 400 for invalid file type on Bambu printer', async () => {
@@ -100,7 +105,7 @@ describe('print routes', () => {
             const response = await request(app).get('/print/gcode/media123/192.168.1.100')
 
             expect(response.status).toBe(400)
-            expect(response.text).toContain('Bambu printers require .3mf files')
+            expect(response.text).toContain('Bambu printers require .3mf or .gcode.3mf files')
         })
 
         it('should handle K1 native print successfully', async () => {
