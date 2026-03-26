@@ -1225,7 +1225,7 @@ export function createAnycubicLanClient(options) {
          */
         printLocalFile(filename, options = {}) {
             const { location = 'local' } = options
-            return this.sendCommand(AnycubicLanCommand.START_PRINT, {
+            return this.sendCommand(AnycubicLanCommand.PRINT, {
                 filename,
                 location: location === 'usb' ? 1 : 0,
             })

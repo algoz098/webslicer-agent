@@ -92,14 +92,14 @@ router.get('/gcode/:mediaId/:printerHost', async (req, res) => {
  * Processa impressao em impressora K1 nativa (sem Klipper)
  */
 async function handleK1NativePrint(printer, mediaInfo, tempFilePath, res) {
+    if (!printer.ws) {
+        deleteTempFile(tempFilePath)
+        return res.status(503).send('WebSocket not connected to printer')
+    }
+
     try {
         const uploadRes = await uploadToK1Native(printer.host, tempFilePath, mediaInfo.name)
         console.log('> Response from K1 native:', uploadRes)
-
-        if (!printer.ws) {
-            deleteTempFile(tempFilePath)
-            return res.status(500).send('WebSocket not connected to printer')
-        }
 
         await startK1NativePrint(printer, mediaInfo.name)
         deleteTempFile(tempFilePath)
@@ -115,6 +115,11 @@ async function handleK1NativePrint(printer, mediaInfo, tempFilePath, res) {
  * Processa impressao em impressora Creality (com Klipper)
  */
 async function handleCrealityPrint(printer, mediaInfo, tempFilePath, res) {
+    if (!printer.ws) {
+        deleteTempFile(tempFilePath)
+        return res.status(503).send('WebSocket not connected to printer')
+    }
+
     try {
         const uploadRes = await uploadToCrealityPrinter(printer.host, tempFilePath, mediaInfo.name)
         console.log('> Response from printer:', uploadRes)
@@ -126,11 +131,6 @@ async function handleCrealityPrint(printer, mediaInfo, tempFilePath, res) {
                 filename: mediaInfo.name,
             },
             id: 1,
-        }
-
-        if (!printer.ws) {
-            deleteTempFile(tempFilePath)
-            return res.status(500).send('WebSocket not connected to printer')
         }
 
         printer.ws.send(JSON.stringify(message))
