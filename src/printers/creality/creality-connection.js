@@ -34,11 +34,17 @@ function calculateProgressAndTime(printStats, virtualSdProgress, currentState) {
     let progress = currentState?.progress ?? 0
     let timeRemaining = currentState?.timeRemaining ?? undefined
 
+    // Tentar progress de multiplas fontes
     if (virtualSdProgress !== undefined && virtualSdProgress !== null) {
         progress = virtualSdProgress * 100
+    } else if (printStats.progress !== undefined && printStats.progress !== null) {
+        // Alguns forks do Klipper reportam progress diretamente no print_stats
+        progress = printStats.progress * 100
     }
 
-    if (printStats.state === 'PRINTING' && progress > 0 && printStats.print_duration > 0) {
+    // Calcular time remaining se estiver imprimindo OU pausado (manter estimativa)
+    const isActive = printStats.state === 'PRINTING' || printStats.state === 'PAUSED'
+    if (isActive && progress > 0 && printStats.print_duration > 0) {
         const progressFraction = progress / 100
         if (progressFraction < 1) {
             const estimatedTotalTime = printStats.print_duration / progressFraction
@@ -48,7 +54,44 @@ function calculateProgressAndTime(printStats, virtualSdProgress, currentState) {
         }
     }
 
+    // Usar tempo estimado do metadata como fallback se disponivel
+    if (timeRemaining === undefined && currentState?._metadata?.estimatedTime) {
+        const elapsed = printStats.print_duration || 0
+        timeRemaining = Math.round((currentState._metadata.estimatedTime - elapsed) / 60)
+        if (timeRemaining < 0) timeRemaining = 0
+    }
+
     return { progress, timeRemaining }
+}
+
+/**
+ * Busca metadata do arquivo GCODE via Moonraker
+ * Fornece numero total de camadas e tempo estimado
+ * @param {string} host - IP da impressora
+ * @param {string} token - Token de acesso
+ * @param {string} filename - Nome do arquivo
+ * @returns {Promise<Object|null>}
+ */
+async function fetchPrintMetadata(host, token, filename) {
+    if (!filename) return null
+    try {
+        const encodedPath = encodeURIComponent(filename)
+        const response = await axios.get(
+            `http://${host}:7125/server/files/metadata?filename=${encodedPath}`,
+            { params: { token }, timeout: TIMEOUTS.HTTP_REQUEST_MS }
+        )
+        const meta = response.data?.result
+        if (!meta) return null
+        return {
+            totalLayer: meta.total_layer || meta.objects?.total_layer || undefined,
+            estimatedTime: meta.estimated_time || meta.estimatedTime || undefined,
+            filamentTotal: meta.filament_total || meta.filamentTotal || undefined,
+            filamentName: meta.filament_name || undefined,
+        }
+    } catch (error) {
+        // Metadata pode falhar se arquivo foi excluido ou nao e acessivel
+        return null
+    }
 }
 
 // Armazena ultimo erro processado para evitar duplicatas
@@ -309,6 +352,9 @@ export function clearGcodeResponseCache(host) {
  * @param {Object} printer - Referencia da impressora
  * @param {Object} status - Status recebido
  */
+// Guarda ultimo filename para detectar nova impressao
+const lastFilename = new Map()
+
 function processStatusUpdate(printer, status) {
     if (!printer.state) {
         printer.state = {
@@ -321,24 +367,54 @@ function processStatusUpdate(printer, status) {
     if (status.print_stats) {
         const printStats = status.print_stats
         printer.state.status = (printStats.state || printer.state.status).toUpperCase()
-        printer.state.file = printStats.filename !== undefined ? printStats.filename : printer.state.file
         printer.state.timeElapsed = printStats.print_duration ?? printer.state.timeElapsed
         printer.state.filamentUsed = printStats.filament_used ?? printer.state.filamentUsed
-        printer.state.currentLayer = printStats.current_layer ?? printer.state.currentLayer
-        printer.state.totalLayers = printStats.total_layer ?? printer.state.totalLayers
 
-        if (status.virtual_sdcard?.progress !== undefined) {
-            printer.state.progress = status.virtual_sdcard.progress * 100
+        // Detectar nova impressao para buscar metadata
+        const newFile = printStats.filename
+        const prevFile = lastFilename.get(printer.host)
+        if (newFile && newFile !== prevFile && printStats.state === 'PRINTING') {
+            lastFilename.set(printer.host, newFile)
+            printer.state.file = newFile
+            // Buscar metadata do arquivo em segundo plano
+            const token = printer._oneshotToken
+            if (token) {
+                fetchPrintMetadata(printer.host, token, newFile).then(meta => {
+                    if (meta) {
+                        printer.state._metadata = meta
+                        if (meta.totalLayer) printer.state.totalLayers = meta.totalLayer
+                    }
+                }).catch(() => {})
+            }
+        } else if (newFile) {
+            printer.state.file = newFile
         }
 
-        if (printStats.state === 'PRINTING' && printer.state.progress > 0 && printStats.print_duration > 0) {
-            const progressFraction = printer.state.progress / 100
-            if (progressFraction < 1) {
-                const estimatedTotalTime = printStats.print_duration / progressFraction
-                printer.state.timeRemaining = Math.round((estimatedTotalTime - printStats.print_duration) / 60)
-            } else {
-                printer.state.timeRemaining = 0
-            }
+        // Progresso de multiplas fontes
+        let rawProgress = null
+        if (status.virtual_sdcard?.progress !== undefined) {
+            rawProgress = status.virtual_sdcard.progress
+        } else if (printStats.progress !== undefined) {
+            rawProgress = printStats.progress
+        }
+        if (rawProgress !== null) {
+            printer.state.progress = rawProgress * 100
+        }
+
+        // Calcular tempo restante (funciona tambem quando pausado)
+        const { timeRemaining } = calculateProgressAndTime(printStats, rawProgress, printer.state)
+        if (timeRemaining !== undefined) {
+            printer.state.timeRemaining = timeRemaining
+        }
+
+        // Camadas: fallback para metadata quando display_status nao disponivel
+        if (printStats.current_layer !== undefined) {
+            printer.state.currentLayer = printStats.current_layer
+        }
+        if (printStats.total_layer !== undefined) {
+            printer.state.totalLayers = printStats.total_layer
+        } else if (printer.state._metadata?.totalLayer && !printer.state.totalLayers) {
+            printer.state.totalLayers = printer.state._metadata.totalLayer
         }
     }
 
@@ -648,7 +724,9 @@ export async function connectToCrealityPrinter(printer) {
         throw new Error(`Failed to get oneshot token from ${printer.host}: ${error.message}`)
     }
 
-    // Buscar estado inicial
+    // Salvar token para metadata fetches posteriores
+    printer._oneshotToken = token
+
     let data
     try {
         data = await fetchInitialState(printer.host, token)
@@ -663,6 +741,16 @@ export async function connectToCrealityPrinter(printer) {
     }
 
     processInitialState(printer, data)
+
+    // Se ja estiver imprimindo, buscar metadata do arquivo atual
+    if (printer.state?.file && printer.state?.status === 'PRINTING') {
+        fetchPrintMetadata(printer.host, token, printer.state.file).then(meta => {
+            if (meta) {
+                printer.state._metadata = meta
+                if (meta.totalLayer) printer.state.totalLayers = meta.totalLayer
+            }
+        }).catch(() => {})
+    }
 
     return new Promise((resolve, reject) => {
         const ws = new WebSocket(`ws://${printer.host}:7125/websocket?token=${token}`)
