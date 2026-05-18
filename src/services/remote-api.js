@@ -13,6 +13,10 @@ let remoteToken = ''
  * @returns {Promise<void>}
  */
 async function authenticateRemote() {
+    if (!API_CONFIG.PASSWORD) {
+        throw new Error('PASSWORD environment variable is required for remote API authentication')
+    }
+
     try {
         const { data: resAuth } = await axios.post(
             `${API_CONFIG.HOST}/authentication`,

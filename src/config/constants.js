@@ -6,7 +6,7 @@
 export const API_CONFIG = {
     HOST: process.env.HOST || 'https://3d-api.arcode.online',
     USER: 'system@arcode.online',
-    PASSWORD: process.env.PASSWORD || '@83421!artur',
+    PASSWORD: process.env.PASSWORD || '',
 }
 
 // Configuracoes de reconexao

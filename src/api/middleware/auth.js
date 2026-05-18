@@ -9,7 +9,11 @@
  */
 export function createAuthMiddleware(validToken) {
     return (req, res, next) => {
-        if (req.query.token !== validToken) {
+        const authHeader = req.headers?.authorization
+        const headerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null
+        const queryToken = req.query?.token
+
+        if (headerToken !== validToken && queryToken !== validToken) {
             return res.status(401).send('Unauthorized')
         }
         next()

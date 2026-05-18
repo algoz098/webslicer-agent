@@ -216,10 +216,25 @@ router.post('/execute', async (req, res) => {
         }
 
         try {
-            console.log(`>> Anycubic command: ${command}, parameters:`, JSON.stringify(parameters))
-            // Mapear comandos para metodos do lanClient
+            console.log(`>> Anycubic LAN command: ${command}, parameters:`, JSON.stringify(parameters))
+
+            // Mapeamento explicito de comandos padrao
+            const COMMAND_MAP = {
+                'printer.print.pause': 'pausePrint',
+                'printer.print.resume': 'resumePrint',
+                'printer.print.cancel': 'stopPrint',
+            }
+            const mappedMethod = COMMAND_MAP[command]
+            if (mappedMethod) {
+                if (typeof lanClient[mappedMethod] !== 'function') {
+                    return res.status(400).send({ error: `Method ${mappedMethod} not available on LAN client` })
+                }
+                const result = lanClient[mappedMethod]()
+                return res.send({ success: true, msgid: result })
+            }
+
+            // Comandos especificos do Anycubic (ex: setSlot)
             if (typeof lanClient[command] === 'function') {
-                // Chamar metodo diretamente se existir (ex: setSlot, pausePrint, etc)
                 const args = Array.isArray(parameters) ? parameters : (parameters ? [parameters] : [])
                 const result = lanClient[command](...args)
                 return res.send({ success: true, msgid: result })
@@ -228,7 +243,7 @@ router.post('/execute', async (req, res) => {
             const msgid = lanClient.sendCommand(command, parameters || {})
             return res.send({ success: true, msgid })
         } catch (error) {
-            console.error('Error sending Anycubic command:', error)
+            console.error('Error sending Anycubic LAN command:', error)
             return res.status(500).send({ error: error.message || 'Error sending command' })
         }
     }

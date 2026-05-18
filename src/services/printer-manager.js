@@ -37,9 +37,12 @@ export function isValidNumber(value) {
 export function sanitizeStateForApi(state) {
     if (!state) return null
 
+    let status = (state.status ?? 'UNKNOWN').toUpperCase()
+    if (status === 'COMPLETE') status = 'COMPLETED'
+
     const result = {
         online: state.online ?? false,
-        status: state.status ?? 'UNKNOWN',
+        status,
     }
 
     // Campos opcionais de string

@@ -170,6 +170,9 @@ function processDeviceData(printer, data) {
         bedTemp: data.temperature?.bedTemp,
         hotendTempTarget: data.temperature?.nozzleTargetTemp,
         bedTempTarget: data.temperature?.bedTargetTemp,
+        chamberTemp: data.temperature?.chamberTemp,
+        fanSpeed: data.fans?.partCooling,
+        fanHeatSpeed: data.fans?.heatbreak,
         currentLayer: data.printJob.currentLayer,
         totalLayers: data.printJob.totalLayers,
     }
