@@ -2,10 +2,16 @@
  * Gerenciador de conexao para impressoras Bambu Lab
  */
 
+import path from 'node:path'
+import mqtt from 'mqtt'
 import { createBambuClient } from '../../bambu-client.js'
 import { createReconnectManager } from '../../utils/reconnect-manager.js'
-import { startBambuSnapshotCapture, stopSnapshotCapture } from './bambu-snapshot.js'
+import { startBambuSnapshotCapture, stopSnapshotCapture, invalidateBambuSnapshot } from './bambu-snapshot.js'
+import { resolveBambuSerialFromTls } from './bambu-tls.js'
+import { getLastBambuPrintJob, normalizeBambuRemoteFilename } from './bambu-job-store.js'
 import { addPrinterMessage, MESSAGE_TYPES, MESSAGE_SEVERITY } from '../../services/printer-messages.js'
+import { getBambuMaterialProfile, normalizeHexColor, normalizeMaterialType, EXTERNAL_SPOOL_SLOT_INDEX } from '../../services/filament-store.js'
+import { publishCameraError, isSocketConnected } from '../../services/backend-socket.js'
 
 // Armazena ultimos erros HMS processados para evitar duplicatas
 const lastProcessedHmsErrors = new Map()
@@ -94,16 +100,43 @@ function getBambuErrorMessage(errorCode) {
  * @returns {string}
  */
 function mapDeviceType(printer) {
-    if (printer.type === 'a1 mini 0.4') {
+    const combined = `${printer.type || ''} ${printer.model || ''} ${printer.name || ''}`.toLowerCase()
+    if (combined.includes('mini')) {
         return 'A1MINI'
     }
-    if (printer.type === 'a1 0.4') {
+    if (combined.includes('a1')) {
         return 'A1'
     }
-    if (printer.model) {
-        return printer.model.toUpperCase().split(' ').join('')
-    }
+    if (combined.includes('p1s')) return 'P1S'
+    if (combined.includes('p1p')) return 'P1P'
+    if (combined.includes('x1c')) return 'X1C'
+    if (combined.includes('x1e')) return 'X1E'
     return 'A1'
+}
+
+export function mapBambuPrintStatus(rawGcodeState, rawPrintStage) {
+    const gcodeState = typeof rawGcodeState === 'string'
+        ? rawGcodeState.toUpperCase()
+        : String(rawGcodeState || 'UNKNOWN').toUpperCase()
+    const printStage = rawPrintStage !== undefined && rawPrintStage !== null
+        ? String(rawPrintStage)
+        : undefined
+
+    if (gcodeState === 'RUNNING' || gcodeState === 'PREPARE' || printStage === '2') {
+        return 'PRINTING'
+    }
+    switch (gcodeState) {
+        case 'PAUSE':
+            return 'PAUSED'
+        case 'FINISH':
+            return 'COMPLETED'
+        case 'FAILED':
+            return 'ERROR'
+        case 'IDLE':
+            return 'IDLE'
+        default:
+            return gcodeState || 'UNKNOWN'
+    }
 }
 
 /**
@@ -123,41 +156,11 @@ function processDeviceData(printer, data) {
         }
     }
 
-    const rawGcodeState = data.printJob.gcodeState || 'unknown'
-    const normalizedGcodeState = typeof rawGcodeState === 'string'
-        ? rawGcodeState.toUpperCase()
-        : String(rawGcodeState)
-
-    const rawPrintStage = data.printJob.printStage
-    const normalizedPrintStage = rawPrintStage !== undefined && rawPrintStage !== null
-        ? String(rawPrintStage)
-        : undefined
-
-    let mappedStatus = 'UNKNOWN'
-    const isPrintingByGcode = normalizedGcodeState === 'RUNNING' || normalizedGcodeState === 'PREPARE'
-    const isPrintingByStage = normalizedPrintStage === '2'
-
-    if (isPrintingByGcode || isPrintingByStage) {
-        mappedStatus = 'PRINTING'
-    } else {
-        switch (normalizedGcodeState) {
-            case 'PAUSE':
-                mappedStatus = 'PAUSED'
-                break
-            case 'FINISH':
-                mappedStatus = 'COMPLETED'
-                break
-            case 'FAILED':
-                mappedStatus = 'ERROR'
-                break
-            case 'IDLE':
-                mappedStatus = 'IDLE'
-                break
-            default:
-                mappedStatus = normalizedGcodeState || 'UNKNOWN'
-                break
-        }
-    }
+    const mappedStatus = mapBambuPrintStatus(data.printJob.gcodeState || 'unknown', data.printJob.printStage)
+    const amsState = data.amsRaw || (Array.isArray(data.ams?.data) && data.ams.data.length > 0
+        ? { ams: data.ams.data, ...(data.ams.trayNow !== undefined ? { tray_now: data.ams.trayNow } : {}) }
+        : undefined)
+    const vtTrayState = data.vtTray || data.externalSpool?.[0] || undefined
 
     printer.state = {
         online: data?.info?.online || false,
@@ -175,12 +178,14 @@ function processDeviceData(printer, data) {
         fanHeatSpeed: data.fans?.heatbreak,
         currentLayer: data.printJob.currentLayer,
         totalLayers: data.printJob.totalLayers,
+        ...(amsState ? { ams: amsState } : {}),
+        ...(vtTrayState ? { vt_tray: vtTrayState } : {}),
     }
 
     // Processar dados do AMS e external spool (filamentos carregados)
     const trayNow = data.ams?.trayNow
     const amsData = data.ams?.data || []
-    const externalSpool = data.externalSpool?.[0]
+    const externalSpool = vtTrayState
 
     // Debug log para verificar dados recebidos
     console.log(`> [BAMBU PROCESS] trayNow=${trayNow}, amsData.length=${amsData.length}, hasExternalSpool=${!!externalSpool}`)
@@ -388,11 +393,29 @@ export async function connectToBambuPrinter(printer, printers) {
             printer.connection = null
         }
 
+        let serial = String(printer.serial || '').trim()
+        if (!serial && printer.host) {
+            serial = (await resolveBambuSerialFromTls(printer.host, { ports: [8883, 990, 6000] })) || ''
+            if (serial) {
+                printer.serial = serial
+            }
+        }
+
+        if (!serial) {
+            console.warn(`> ${printer.name}: Serial nao disponivel (impressora offline?). Agendando reconexao...`)
+            if (printer.state) printer.state.online = false
+            printer._disconnectedAt = Date.now()
+            printer._disconnectReason = 'Printer offline or unreachable'
+            invalidateBambuSnapshot(printer.host, printer._disconnectReason, 'PRINTER_DISCONNECTED')
+            printer.reconnectManager.scheduleReconnect()
+            return
+        }
+
         const config = {
             deviceType: mapDeviceType(printer),
-            serial: printer.serial,
+            serial,
             host: printer.host,
-            accessCode: printer.accessCode,
+            accessCode: printer.accessCode || printer.access_code,
         }
 
         const client = createBambuClient(config)
@@ -400,6 +423,10 @@ export async function connectToBambuPrinter(printer, printers) {
 
         if (!canConnect) {
             console.error(`> ${printer.name}: Nao foi possivel conectar ao Bambu MQTT. Agendando reconexao...`)
+            if (printer.state) printer.state.online = false
+            printer._disconnectedAt = Date.now()
+            printer._disconnectReason = 'Failed to establish MQTT connection to printer'
+            invalidateBambuSnapshot(printer.host, printer._disconnectReason, 'PRINTER_DISCONNECTED')
             addPrinterMessage(printer, {
                 type: MESSAGE_TYPES.ERROR,
                 severity: MESSAGE_SEVERITY.HIGH,
@@ -414,6 +441,21 @@ export async function connectToBambuPrinter(printer, printers) {
         const connected = await client.connect(() => {
             if (!client.isConnected()) {
                 console.log(`> ${printer.name}: Conexao MQTT perdida. Agendando reconexao...`)
+                if (printer.state) {
+                    printer.state.online = false
+                }
+                printer._disconnectedAt = Date.now()
+                printer._disconnectReason = 'Printer MQTT connection lost'
+                stopSnapshotCapture(printer)
+                invalidateBambuSnapshot(printer.host, printer._disconnectReason, 'PRINTER_DISCONNECTED')
+                if (isSocketConnected()) {
+                    publishCameraError(printer.host, {
+                        printerName: printer.name,
+                        code: 'PRINTER_DISCONNECTED',
+                        message: printer._disconnectReason,
+                        printerOnline: false,
+                    }).catch(() => {})
+                }
                 addPrinterMessage(printer, {
                     type: MESSAGE_TYPES.WARNING,
                     severity: MESSAGE_SEVERITY.MEDIUM,
@@ -431,11 +473,17 @@ export async function connectToBambuPrinter(printer, printers) {
                 return
             }
 
+            currentPrinter._disconnectedAt = null
+            currentPrinter._disconnectReason = null
             processDeviceData(currentPrinter, data)
         })
 
         if (!connected) {
             console.error(`> ${printer.name}: Falha ao conectar ao Bambu MQTT. Agendando reconexao...`)
+            if (printer.state) printer.state.online = false
+            printer._disconnectedAt = Date.now()
+            printer._disconnectReason = 'Failed to connect to Bambu MQTT broker'
+            invalidateBambuSnapshot(printer.host, printer._disconnectReason, 'PRINTER_DISCONNECTED')
             addPrinterMessage(printer, {
                 type: MESSAGE_TYPES.ERROR,
                 severity: MESSAGE_SEVERITY.HIGH,
@@ -448,6 +496,8 @@ export async function connectToBambuPrinter(printer, printers) {
 
         // Conexao bem-sucedida
         printer.reconnectManager.resetAttempts()
+        printer._disconnectedAt = null
+        printer._disconnectReason = null
         console.log(`> ${printer.name}: Conectado ao Bambu MQTT com sucesso`)
 
         startBambuSnapshotCapture(printer)
@@ -456,6 +506,10 @@ export async function connectToBambuPrinter(printer, printers) {
         printer.connection = client
     } catch (error) {
         console.error('> printer:', printer.name, 'Error starting service:', error)
+        if (printer.state) printer.state.online = false
+        printer._disconnectedAt = Date.now()
+        printer._disconnectReason = error?.message || 'Connection error'
+        invalidateBambuSnapshot(printer.host, printer._disconnectReason, 'PRINTER_DISCONNECTED')
         addPrinterMessage(printer, {
             type: MESSAGE_TYPES.ERROR,
             severity: MESSAGE_SEVERITY.HIGH,
@@ -488,3 +542,601 @@ export function disconnectBambuPrinter(printer) {
     }
 }
 
+/**
+ * Consulta o estado atual de uma impressora Bambu Lab via MQTT (pushall) para /printers/probe.
+ * @param {Object} printer - { host, serial?, accessCode?/access_code? }
+ * @param {Object} [options]
+ * @returns {Promise<{ is_online: boolean, serial: string | null, status: string, state: Object | null }>}
+ */
+export async function queryBambuState(printer, { timeoutMs = 4000, mqttConnect = mqtt.connect } = {}) {
+    const host = String(printer?.host || '').trim()
+    const accessCode = String(printer?.accessCode || printer?.access_code || '').trim()
+    let serial = String(printer?.serial || '').trim()
+
+    if (!host) {
+        throw new Error('host is required')
+    }
+
+    if (!serial) {
+        serial = (await resolveBambuSerialFromTls(host, { ports: [8883, 990, 6000] })) || ''
+    }
+
+    if (!serial || !accessCode) {
+        return {
+            is_online: false,
+            serial: serial || null,
+            status: 'OFFLINE',
+            state: null,
+            needsTcpFallback: true,
+        }
+    }
+
+    return new Promise((resolve) => {
+        let settled = false
+        let client = null
+        let overallTimer = null
+        let graceTimer = null
+        let mergedPrint = {}
+        let hasPrintPayload = false
+        let scheduledPushallFinish = false
+
+        const buildState = () => {
+            const mappedStatus = mergedPrint.gcode_state || mergedPrint.mc_print_stage !== undefined
+                ? mapBambuPrintStatus(mergedPrint.gcode_state || 'IDLE', mergedPrint.mc_print_stage)
+                : 'IDLE'
+
+            const state = {
+                online: true,
+                status: mappedStatus,
+            }
+
+            if (typeof mergedPrint.mc_percent === 'number') state.progress = mergedPrint.mc_percent
+            if (mergedPrint.subtask_name) state.file = mergedPrint.subtask_name
+            if (typeof mergedPrint.mc_remaining_time === 'number') state.timeRemaining = mergedPrint.mc_remaining_time
+            if (typeof mergedPrint.nozzle_temper === 'number') state.hotendTemp = mergedPrint.nozzle_temper
+            if (typeof mergedPrint.nozzle_target_temper === 'number') state.hotendTempTarget = mergedPrint.nozzle_target_temper
+            if (typeof mergedPrint.bed_temper === 'number') state.bedTemp = mergedPrint.bed_temper
+            if (typeof mergedPrint.bed_target_temper === 'number') state.bedTempTarget = mergedPrint.bed_target_temper
+            if (typeof mergedPrint.chamber_temper === 'number') state.chamberTemp = mergedPrint.chamber_temper
+            if (typeof mergedPrint.layer_num === 'number') state.currentLayer = mergedPrint.layer_num
+            if (typeof mergedPrint.total_layer_num === 'number') state.totalLayers = mergedPrint.total_layer_num
+            if (mergedPrint.ams && typeof mergedPrint.ams === 'object') state.ams = mergedPrint.ams
+            if (mergedPrint.vt_tray && typeof mergedPrint.vt_tray === 'object') state.vt_tray = mergedPrint.vt_tray
+
+            return state
+        }
+
+        const finish = (result) => {
+            if (settled) return
+            settled = true
+            if (overallTimer) clearTimeout(overallTimer)
+            if (graceTimer) clearTimeout(graceTimer)
+            if (client) {
+                try {
+                    client.removeAllListeners?.()
+                    client.on?.('error', () => {})
+                    client.end?.(true)
+                } catch {
+                    // ignore
+                }
+                client = null
+            }
+            resolve(result)
+        }
+
+        overallTimer = setTimeout(() => {
+            if (hasPrintPayload) {
+                const state = buildState()
+                finish({ is_online: true, serial, status: state.status, state })
+            } else {
+                finish({ is_online: false, serial, status: 'OFFLINE', state: null, needsTcpFallback: true })
+            }
+        }, timeoutMs)
+
+        try {
+            client = mqttConnect(`mqtts://${host}:8883`, {
+                username: 'bblp',
+                password: accessCode,
+                clientId: `webslicer_probe_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
+                connectTimeout: Math.min(timeoutMs, 3000),
+                rejectUnauthorized: false,
+                clean: true,
+                reconnectPeriod: 0,
+            })
+        } catch {
+            finish({ is_online: false, serial, status: 'OFFLINE', state: null, needsTcpFallback: true })
+            return
+        }
+
+        client.on('connect', () => {
+            const reportTopic = `device/${serial}/report`
+            const requestTopic = `device/${serial}/request`
+            client.subscribe(reportTopic, (err) => {
+                if (err) {
+                    finish({ is_online: false, serial, status: 'OFFLINE', state: null, needsTcpFallback: true })
+                    return
+                }
+                client.publish(
+                    requestTopic,
+                    JSON.stringify({ pushing: { sequence_id: '0', command: 'pushall' } }),
+                )
+            })
+        })
+
+        client.on('message', (_topic, message) => {
+            try {
+                const data = JSON.parse(message.toString())
+                if (data?.print && typeof data.print === 'object') {
+                    hasPrintPayload = true
+                    const nextAms = data.print.ams
+                    const nextVtTray = data.print.vt_tray
+                    mergedPrint = {
+                        ...mergedPrint,
+                        ...data.print,
+                    }
+                    if (nextAms && typeof nextAms === 'object') {
+                        mergedPrint.ams = {
+                            ...(mergedPrint.ams || {}),
+                            ...nextAms,
+                            ...(Array.isArray(nextAms.ams) ? { ams: nextAms.ams } : {}),
+                        }
+                    }
+                    if (nextVtTray && typeof nextVtTray === 'object') {
+                        mergedPrint.vt_tray = {
+                            ...(mergedPrint.vt_tray || {}),
+                            ...nextVtTray,
+                        }
+                    }
+
+                    const hasPushallDetails = Boolean(mergedPrint.ams || mergedPrint.vt_tray)
+                    if (hasPushallDetails && !scheduledPushallFinish) {
+                        scheduledPushallFinish = true
+                        if (graceTimer) clearTimeout(graceTimer)
+                        graceTimer = setTimeout(() => {
+                            const state = buildState()
+                            finish({ is_online: true, serial, status: state.status, state })
+                        }, 80)
+                    } else if (!graceTimer) {
+                        graceTimer = setTimeout(() => {
+                            const state = buildState()
+                            finish({ is_online: true, serial, status: state.status, state })
+                        }, 600)
+                    }
+                }
+            } catch {
+                // ignore malformed MQTT message
+            }
+        })
+
+        client.on('error', () => {
+            finish({ is_online: false, serial, status: 'OFFLINE', state: null, needsTcpFallback: true })
+        })
+    })
+}
+
+/**
+ * Normaliza entradas `gcode` (string/array) e `commands` (array/string) para linhas de G-code nao vazias,
+ * sem duplicar quando o cliente envia ambos representando o mesmo script.
+ */
+export function normalizeGcodeLines(gcode, commands) {
+    const lines = []
+    const pushText = (value) => {
+        for (const raw of String(value || '').split(/\r?\n/)) {
+            const trimmed = raw.trim()
+            if (trimmed) lines.push(trimmed)
+        }
+    }
+
+    if (Array.isArray(commands) && commands.length > 0) {
+        for (const item of commands) {
+            if (item !== undefined && item !== null) pushText(item)
+        }
+        return lines
+    }
+
+    if (typeof commands === 'string' && commands.trim()) {
+        pushText(commands)
+        return lines
+    }
+
+    if (Array.isArray(gcode)) {
+        for (const item of gcode) {
+            if (item !== undefined && item !== null) pushText(item)
+        }
+    } else if (typeof gcode === 'string') {
+        pushText(gcode)
+    }
+
+    return lines
+}
+
+/**
+ * Despacha um payload `print.*` no broker MQTT TLS (8883) da Bambu Lab,
+ * reutilizando a conexao ativa ou abrindo uma conexao pontual e validando a resposta.
+ */
+async function dispatchBambuPrintCommand(printer, payload, {
+    timeoutMs = 5000,
+    ackWaitMs = 400,
+    mqttConnect = mqtt.connect,
+} = {}) {
+    const host = String(printer?.host || '').trim()
+    const accessCode = String(printer?.accessCode || printer?.access_code || '').trim()
+    let serial = String(printer?.serial || '').trim()
+
+    if (!host) {
+        throw new Error('printer.host is required')
+    }
+
+    const commandName = payload?.print?.command || ''
+    const sequenceId = String(payload?.print?.sequence_id ?? '0')
+
+    // Reutiliza conexao MQTT ja ativa no monitor quando disponivel
+    if (printer?.connection && typeof printer.connection.isConnected === 'function' && printer.connection.isConnected()) {
+        const ok = printer.connection.sendCommand(payload)
+        if (!ok) {
+            throw new Error(`Failed to send ${commandName} over active Bambu MQTT connection`)
+        }
+        return {
+            ok: true,
+            success: true,
+            host,
+            serial: serial || null,
+            sequenceId,
+            command: commandName,
+            transport: 'active-mqtt',
+        }
+    }
+
+    if (!serial) {
+        serial = (await resolveBambuSerialFromTls(host, { ports: [8883, 990, 6000] })) || ''
+    }
+    if (!serial) {
+        throw new Error(`Could not resolve Bambu serial from TLS certificate at ${host}:8883`)
+    }
+    if (!accessCode) {
+        throw new Error('Bambu Lab accessCode is required')
+    }
+
+    return new Promise((resolve, reject) => {
+        let settled = false
+        let client = null
+        let overallTimer = null
+        let ackTimer = null
+
+        const cleanup = () => {
+            if (overallTimer) clearTimeout(overallTimer)
+            if (ackTimer) clearTimeout(ackTimer)
+            if (client) {
+                try {
+                    client.removeAllListeners?.()
+                    client.on?.('error', () => {})
+                    client.end?.(true)
+                } catch {
+                    // ignore
+                }
+                client = null
+            }
+        }
+
+        const succeed = (result) => {
+            if (settled) return
+            settled = true
+            cleanup()
+            resolve(result)
+        }
+
+        const fail = (err) => {
+            if (settled) return
+            settled = true
+            cleanup()
+            reject(err instanceof Error ? err : new Error(String(err)))
+        }
+
+        overallTimer = setTimeout(() => {
+            fail(new Error(`Timeout connecting to Bambu MQTT broker at ${host}:8883`))
+        }, timeoutMs)
+
+        try {
+            client = mqttConnect(`mqtts://${host}:8883`, {
+                username: 'bblp',
+                password: accessCode,
+                clientId: `webslicer_cmd_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
+                connectTimeout: Math.min(timeoutMs, 3500),
+                rejectUnauthorized: false,
+                clean: true,
+                reconnectPeriod: 0,
+            })
+        } catch (err) {
+            fail(err)
+            return
+        }
+
+        client.on('connect', () => {
+            const reportTopic = `device/${serial}/report`
+            const requestTopic = `device/${serial}/request`
+
+            client.subscribe(reportTopic, (subErr) => {
+                if (subErr) {
+                    fail(new Error(`Failed to subscribe ${reportTopic}: ${subErr.message}`))
+                    return
+                }
+                client.publish(requestTopic, JSON.stringify(payload), (pubErr) => {
+                    if (pubErr) {
+                        fail(new Error(`Failed to publish ${commandName} to ${requestTopic}: ${pubErr.message}`))
+                        return
+                    }
+                    ackTimer = setTimeout(() => {
+                        succeed({
+                            ok: true,
+                            success: true,
+                            host,
+                            serial,
+                            sequenceId,
+                            command: commandName,
+                            transport: 'mqtts-8883',
+                        })
+                    }, ackWaitMs)
+                })
+            })
+        })
+
+        client.on('message', (_topic, message) => {
+            try {
+                const msg = JSON.parse(message.toString())
+                const p = msg?.print
+                if (p && p.command === commandName && (!p.sequence_id || String(p.sequence_id) === sequenceId)) {
+                    const resultStr = String(p.result || '').toLowerCase()
+                    if (resultStr && resultStr !== 'success') {
+                        fail(new Error(p.reason || `Printer rejected ${commandName} (${p.result})`))
+                        return
+                    }
+                    succeed({
+                        ok: true,
+                        success: true,
+                        host,
+                        serial,
+                        sequenceId,
+                        command: commandName,
+                        result: p.result || 'success',
+                        transport: 'mqtts-8883',
+                    })
+                }
+            } catch {
+                // ignore unrelated or malformed report messages
+            }
+        })
+
+        client.on('error', (err) => {
+            fail(new Error(`Bambu MQTT error at ${host}:8883: ${err?.message || err}`))
+        })
+    })
+}
+
+/**
+ * Despacha linhas G-code via `print.gcode_line` no broker MQTT TLS (8883) da Bambu Lab.
+ */
+export async function sendBambuGcode(printer, { gcode, commands } = {}, options = {}) {
+    const lines = normalizeGcodeLines(gcode, commands)
+    if (lines.length === 0) {
+        throw new Error('gcode or commands is required')
+    }
+
+    const param = `${lines.join('\n')}\n`
+    const payload = {
+        print: {
+            sequence_id: '0',
+            command: 'gcode_line',
+            param,
+        },
+    }
+
+    const res = await dispatchBambuPrintCommand(printer, payload, options)
+    return {
+        ...res,
+        linesCount: lines.length,
+    }
+}
+
+/**
+ * Executa controle de impressao Bambu Lab (`pause`, `resume`, `cancel`, `restart`) via MQTT TLS (8883).
+ */
+export async function sendBambuControl(printer, { action, file, filename } = {}, options = {}) {
+    const normalizedAction = String(action || '').trim().toLowerCase()
+    const COMMAND_MAP = {
+        pause: 'pause',
+        resume: 'resume',
+        cancel: 'stop',
+    }
+
+    let payload
+    if (COMMAND_MAP[normalizedAction]) {
+        payload = {
+            print: {
+                sequence_id: '0',
+                command: COMMAND_MAP[normalizedAction],
+            },
+        }
+    } else if (normalizedAction === 'restart') {
+        const host = String(printer?.host || '').trim()
+        let serial = String(printer?.serial || '').trim()
+        if (!serial && host && !(printer?.connection?.isConnected?.())) {
+            serial = (await resolveBambuSerialFromTls(host, { ports: [8883, 990, 6000] })) || ''
+        }
+
+        const requestedFile = String(file || filename || '').trim()
+        const lastJob = getLastBambuPrintJob({ serial, host })
+        const normalizedRequested = requestedFile ? normalizeBambuRemoteFilename(requestedFile) : ''
+
+        const matchesLastJob = Boolean(
+            lastJob && (
+                !requestedFile ||
+                lastJob.remoteName === requestedFile ||
+                lastJob.subtaskName === requestedFile ||
+                lastJob.remoteName === normalizedRequested
+            ),
+        )
+
+        if (matchesLastJob) {
+            payload = {
+                print: {
+                    command: 'project_file',
+                    param: lastJob.archivePlatePath || 'Metadata/plate_1.gcode',
+                    url: `file:///sdcard/${lastJob.remoteName}`,
+                    subtask_name: lastJob.subtaskName || path.posix.basename(lastJob.remoteName, '.gcode.3mf'),
+                    md5: lastJob.md5 || '',
+                    flow_cali: lastJob.flowCalibration ?? true,
+                    layer_inspect: lastJob.layerInspect ?? true,
+                    timelapse: lastJob.timelapse ?? false,
+                    vibration_cali: lastJob.vibrationCalibration ?? true,
+                    bed_leveling: lastJob.bedLeveling ?? true,
+                    bed_type: lastJob.bedType || 'textured_plate',
+                    use_ams: lastJob.useAms ?? true,
+                    ...(lastJob.amsMapping ? { ams_mapping: lastJob.amsMapping } : {}),
+                    profile_id: '0',
+                    project_id: '0',
+                    sequence_id: '0',
+                    subtask_id: '0',
+                    task_id: '0',
+                },
+            }
+        } else {
+            const fallbackFile = requestedFile || String(printer?.state?.file || '').trim()
+            if (!fallbackFile) {
+                throw new Error('file or filename is required to restart Bambu print')
+            }
+            const remoteName = normalizeBambuRemoteFilename(fallbackFile)
+            const plateMatch = remoteName.match(/plate_(\d+)/i)
+            const platePath = plateMatch ? `Metadata/plate_${plateMatch[1]}.gcode` : 'Metadata/plate_1.gcode'
+
+            payload = {
+                print: {
+                    command: 'project_file',
+                    param: platePath,
+                    url: `ftp://${remoteName}`,
+                    subtask_name: path.posix.basename(remoteName, '.gcode.3mf'),
+                    md5: '',
+                    flow_cali: true,
+                    layer_inspect: true,
+                    timelapse: false,
+                    vibration_cali: true,
+                    bed_leveling: true,
+                    bed_type: 'textured_plate',
+                    use_ams: true,
+                    profile_id: '0',
+                    project_id: '0',
+                    sequence_id: '0',
+                    subtask_id: '0',
+                    task_id: '0',
+                },
+            }
+        }
+
+        const effectivePrinter = serial ? { ...printer, serial } : printer
+        const res = await dispatchBambuPrintCommand(effectivePrinter, payload, options)
+        return {
+            ...res,
+            action: normalizedAction,
+        }
+    } else {
+        throw new Error(`Invalid control action: ${action}. Expected pause, resume, cancel, or restart`)
+    }
+
+    const res = await dispatchBambuPrintCommand(printer, payload, options)
+    return {
+        ...res,
+        action: normalizedAction,
+    }
+}
+
+
+/**
+ * Configura cor e tipo de filamento em um slot do AMS (0..15) ou no carretel externo (254 / vt_tray) via MQTT TLS (8883).
+ */
+export async function sendBambuFilamentSetting(printer, {
+    slotIndex,
+    color,
+    materialType,
+    trayInfoIdx,
+    settingId = '',
+    nozzleTempMin,
+    nozzleTempMax,
+} = {}, options = {}) {
+    const idx = Number(slotIndex)
+    if (!Number.isInteger(idx) || (idx < 0 || (idx > 15 && idx !== EXTERNAL_SPOOL_SLOT_INDEX))) {
+        throw new Error(`Invalid Bambu filament slotIndex: ${slotIndex}. Expected 0..15 or ${EXTERNAL_SPOOL_SLOT_INDEX} (external spool)`)
+    }
+
+    const isExternal = idx === EXTERNAL_SPOOL_SLOT_INDEX
+    const amsId = isExternal ? 255 : Math.floor(idx / 4)
+    const slotId = isExternal ? 0 : (idx % 4)
+    const hexColor = normalizeHexColor(color, '#888888')
+    const colorRgba = `${hexColor.slice(1)}FF`.toUpperCase()
+    const normalizedMaterial = normalizeMaterialType(materialType) || 'PLA'
+    const profile = getBambuMaterialProfile(normalizedMaterial)
+
+    const payload = {
+        print: {
+            command: 'ams_filament_setting',
+            sequence_id: String(Date.now()),
+            ams_id: amsId,
+            slot_id: slotId,
+            tray_id: slotId,
+            tray_info_idx: trayInfoIdx !== undefined ? String(trayInfoIdx) : profile.trayInfoIdx,
+            setting_id: String(settingId || ''),
+            tray_color: colorRgba,
+            tray_type: normalizedMaterial,
+            nozzle_temp_min: Number.isFinite(Number(nozzleTempMin)) ? Number(nozzleTempMin) : profile.nozzleTempMin,
+            nozzle_temp_max: Number.isFinite(Number(nozzleTempMax)) ? Number(nozzleTempMax) : profile.nozzleTempMax,
+        },
+    }
+
+    const res = await dispatchBambuPrintCommand(printer, payload, options)
+
+    // Atualiza estado em memoria imediatamente para probes subsequentes
+    if (printer && typeof printer === 'object') {
+        if (!printer.state || typeof printer.state !== 'object') {
+            printer.state = {}
+        }
+        if (isExternal) {
+            printer.state.vt_tray = {
+                ...(printer.state.vt_tray || {}),
+                id: '254',
+                tray_type: normalizedMaterial,
+                tray_color: colorRgba,
+            }
+        } else {
+            if (!printer.state.ams || typeof printer.state.ams !== 'object') {
+                printer.state.ams = { ams: [] }
+            }
+            const units = Array.isArray(printer.state.ams.ams) ? [...printer.state.ams.ams] : []
+            let unit = units.find(u => Number(u?.id) === amsId)
+            if (!unit) {
+                unit = { id: String(amsId), tray: [] }
+                units.push(unit)
+            }
+            const trays = Array.isArray(unit.tray) ? [...unit.tray] : []
+            const existingTrayIdx = trays.findIndex(t => Number(t?.id) === slotId)
+            const nextTray = {
+                ...(existingTrayIdx >= 0 ? trays[existingTrayIdx] : {}),
+                id: String(slotId),
+                tray_type: normalizedMaterial,
+                tray_color: colorRgba,
+                cols: [colorRgba],
+            }
+            if (existingTrayIdx >= 0) trays[existingTrayIdx] = nextTray
+            else trays.push(nextTray)
+            unit.tray = trays
+            printer.state.ams = { ...printer.state.ams, ams: units }
+        }
+    }
+
+    return {
+        ...res,
+        slotIndex: idx,
+        amsId,
+        slotId,
+        isExternal,
+        color: hexColor,
+        materialType: normalizedMaterial,
+    }
+}

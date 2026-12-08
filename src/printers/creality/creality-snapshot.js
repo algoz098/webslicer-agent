@@ -3,11 +3,12 @@
  * Usa cliente WebRTC nativo (werift) para conexao direta
  */
 
+import axios from 'axios'
 import { createSnapshotCache } from '../../utils/snapshot-cache.js'
 import { SNAPSHOT } from '../../config/constants.js'
 import { cameraSemaphore } from '../../utils/semaphore.js'
 import { captureK2Snapshot as captureK2SnapshotNative, disconnect as disconnectNative } from './k2-snapshot-native.js'
-import { publishCameraFrame, isSocketConnected } from '../../services/backend-socket.js'
+import { publishCameraFrame, publishCameraError, isSocketConnected } from '../../services/backend-socket.js'
 
 // Cache de snapshots K2
 const k2Cache = createSnapshotCache('K2')
@@ -21,18 +22,42 @@ export function stopSnapshotCapture(printer) {
         clearTimeout(printer.snapshotTimeoutId)
         printer.snapshotTimeoutId = null
     }
-    disconnectNative(printer.host)
+    if (printer?.host) {
+        disconnectNative(printer.host)
+        k2Cache.invalidate(printer.host, 'Snapshot capture stopped', 'CAMERA_STOPPED')
+    }
 }
 
 /**
- * Captura snapshot via WebRTC nativo (werift) com controle de concorrencia
+ * Captura snapshot via HTTP MJPEG (quando webrtcSupport === 0) ou WebRTC nativo (werift)
  * @param {Object} printer - Dados da impressora
  * @returns {Promise<Buffer>}
  */
 async function captureSnapshot(printer) {
+    if (printer.webrtcSupport === 0 || printer.webrtcSupport === false) {
+        try {
+            const res = await axios.get(`http://${printer.host}:8080/?action=snapshot`, {
+                responseType: 'arraybuffer',
+                timeout: 4000,
+            })
+            const buf = Buffer.from(res.data)
+            if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+                return buf
+            }
+        } catch {
+            // fallback para WebRTC caso endpoint MJPEG nao responda
+        }
+    }
+
     return cameraSemaphore.run(() => captureK2SnapshotNative(printer.host, {
         reuseConnection: true,
         timeout: 10000,
+        videoEncryption: printer.videoEncryption,
+        videoPort: printer.videoPort,
+        videoToken: printer.videoToken,
+        features: printer.features,
+        secureConnection: printer.secureConnection,
+        resolveConfig: printer._refreshVideoConfig,
     }))
 }
 
@@ -53,6 +78,16 @@ export async function startK2SnapshotCapture(printer) {
     console.log(`> Usando WebRTC nativo (werift)`)
 
     const captureSnapshotLoop = async () => {
+        if (printer.state?.online === false) {
+            disconnectNative(printer.host)
+            k2Cache.invalidate(
+                printer.host,
+                printer._disconnectReason || 'Printer is disconnected from client',
+                'PRINTER_DISCONNECTED',
+            )
+            return
+        }
+
         if (!k2Cache.canCapture(printer.host, printer.name)) {
             return
         }
@@ -90,6 +125,14 @@ export async function startK2SnapshotCapture(printer) {
                 }
             } catch (error) {
                 k2Cache.recordFailure(printer.host, printer.name, error)
+                if (isSocketConnected()) {
+                    publishCameraError(printer.host, {
+                        printerName: printer.name,
+                        code: error?.code || 'CAMERA_CAPTURE_FAILED',
+                        message: error?.message || 'Failed to capture K2 camera snapshot',
+                        printerOnline: printer.state?.online !== false,
+                    }).catch(() => {})
+                }
             }
         })()
 
@@ -128,5 +171,14 @@ export async function startK2SnapshotCapture(printer) {
  */
 export function getK2Snapshot(host) {
     return k2Cache.get(host)
+}
+
+export function invalidateK2Snapshot(host, reason, code) {
+    disconnectNative(host)
+    k2Cache.invalidate(host, reason, code)
+}
+
+export function getK2SnapshotStatus(host) {
+    return k2Cache.getStatus(host)
 }
 

@@ -11,8 +11,11 @@
 import { createAnycubicCloudClient } from './anycubic-cloud-client.js'
 import { createAnycubicMqttClient, mapPrintStatus } from './anycubic-mqtt-client.js'
 import { discoverPrinters, createAnycubicLanClient, findPrinterCredentials } from './anycubic-lan-client.js'
+import { invalidateAnycubicSnapshot } from './anycubic-snapshot.js'
 import { createReconnectManager } from '../../utils/reconnect-manager.js'
 import { addPrinterMessage, MESSAGE_TYPES, MESSAGE_SEVERITY } from '../../services/printer-messages.js'
+import { hexToRgb, normalizeHexColor, normalizeMaterialType } from '../../services/filament-store.js'
+import { publishCameraError, isSocketConnected } from '../../services/backend-socket.js'
 
 // Intervalo de polling em ms (5 minutos - usado como fallback quando MQTT ativo)
 const POLLING_INTERVAL_MS = 300000
@@ -230,6 +233,8 @@ async function pollPrinterStatus(printer) {
                 printer.aceState = processAceState(response.data.multi_color_box)
             }
 
+            printer._disconnectedAt = null
+            printer._disconnectReason = null
             printer.reconnectManager?.resetAttempts()
         }
     } catch (error) {
@@ -243,6 +248,9 @@ async function pollPrinterStatus(printer) {
         if (printer.state) {
             printer.state.online = false
         }
+        printer._disconnectedAt = Date.now()
+        printer._disconnectReason = `Failed to poll printer status: ${error.message}`
+        invalidateAnycubicSnapshot(meta.anycubicPrinterId, printer._disconnectReason, 'PRINTER_DISCONNECTED')
         printer.reconnectManager?.scheduleReconnect()
     }
 }
@@ -621,6 +629,16 @@ export async function connectToAnycubicPrinterLan(printer, options = {}) {
         if (printer.state) {
             printer.state.online = false
         }
+        printer._disconnectedAt = Date.now()
+        printer._disconnectReason = 'Printer LAN connection lost'
+        if (isSocketConnected()) {
+            publishCameraError(printer.host || printer.ip, {
+                printerName: printer.name,
+                code: 'PRINTER_DISCONNECTED',
+                message: printer._disconnectReason,
+                printerOnline: false,
+            }).catch(() => {})
+        }
     })
 
     try {
@@ -699,3 +717,85 @@ export function getAnycubicLanClient(printer) {
     return printer.lanClient
 }
 
+
+/**
+ * Configura cor e material de um slot do ACE (Multi-Color Box) via LAN MQTT ou Cloud API.
+ */
+export async function setAnycubicFilamentSlot(printer, { slotIndex, color, materialType, boxId } = {}) {
+    const idx = Number(slotIndex)
+    if (!Number.isInteger(idx) || idx < 0 || idx > 15) {
+        throw new Error(`Invalid Anycubic ACE slotIndex: ${slotIndex}. Expected 0..15`)
+    }
+    const resolvedBoxId = Number.isInteger(Number(boxId)) ? Number(boxId) : Math.floor(idx / 4)
+    const localSlotIndex = idx % 4
+    const hexColor = normalizeHexColor(color, '#888888')
+    const rgb = hexToRgb(hexColor)
+    const normalizedMaterial = normalizeMaterialType(materialType) || 'PLA'
+
+    let transport = 'lan'
+    let msgid = null
+    if (printer?.lanClient && typeof printer.lanClient.setSlot === 'function' && printer.lanClient.isConnected?.()) {
+        msgid = printer.lanClient.setSlot(localSlotIndex, rgb, normalizedMaterial, resolvedBoxId)
+    } else if (printer?.meta?.anycubicToken && printer?.meta?.anycubicPrinterId) {
+        transport = 'cloud'
+        const cloudClient = getClient(printer.meta.anycubicToken)
+        await cloudClient.setAceSlot(printer.meta.anycubicPrinterId, localSlotIndex, rgb, normalizedMaterial, resolvedBoxId)
+    } else {
+        const creds = findPrinterCredentials({
+            ip: printer?.ip || printer?.host,
+            deviceId: printer?.deviceId || printer?.serial,
+        })
+        if (!creds) {
+            throw new Error(`Anycubic printer ${printer?.name || printer?.host || ''} is not connected via LAN or Cloud`)
+        }
+        const tempClient = createAnycubicLanClient({
+            ip: creds.ip || printer?.ip || printer?.host,
+            username: creds.username,
+            password: creds.password,
+            deviceId: creds.deviceId,
+            modeId: creds.modeId,
+            name: printer?.name,
+        })
+        try {
+            await tempClient.connect()
+            msgid = tempClient.setSlot(localSlotIndex, rgb, normalizedMaterial, resolvedBoxId)
+            await new Promise(r => setTimeout(r, 250))
+        } finally {
+            tempClient.disconnect?.()
+        }
+    }
+
+    // Atualiza aceState em memoria imediatamente
+    if (printer && typeof printer === 'object') {
+        const currentBoxes = Array.isArray(printer.aceState) ? [...printer.aceState] : []
+        let box = currentBoxes.find(b => Number(b?.id) === resolvedBoxId)
+        if (!box) {
+            box = { id: resolvedBoxId, connected: true, slots: [] }
+            currentBoxes.push(box)
+        }
+        const nextSlots = Array.isArray(box.slots) ? [...box.slots] : []
+        const existingIdx = nextSlots.findIndex(s => Number(s?.index) === localSlotIndex)
+        const updatedSlot = {
+            index: localSlotIndex,
+            color: rgb,
+            materialType: normalizedMaterial,
+            status: 5,
+        }
+        if (existingIdx >= 0) nextSlots[existingIdx] = updatedSlot
+        else nextSlots.push(updatedSlot)
+        box.slots = nextSlots
+        printer.aceState = currentBoxes
+    }
+
+    return {
+        ok: true,
+        success: true,
+        transport,
+        ...(msgid ? { msgid } : {}),
+        slotIndex: idx,
+        boxId: resolvedBoxId,
+        localSlotIndex,
+        color: hexColor,
+        materialType: normalizedMaterial,
+    }
+}

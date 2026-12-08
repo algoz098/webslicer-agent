@@ -1,10 +1,12 @@
 /**
  * Cliente Socket.io para comunicacao em tempo real com o backend
- * Gerencia conexao, autenticacao e publicacao de eventos em canais
+ * Suporta modo Agent (arcode3d-slicer: auth strategy 'agent' + print-jobs tunnel)
+ * e modo Legacy (realtime-channels)
  */
 
 import { io } from 'socket.io-client'
 import { API_CONFIG } from '../config/constants.js'
+import { isAgentMode, remoteApi } from './remote-api.js'
 
 let socket = null
 let isConnected = false
@@ -13,12 +15,26 @@ let reconnectAttempts = 0
 const MAX_RECONNECT_ATTEMPTS = 10
 const RECONNECT_DELAY_MS = 5000
 
+const handlers = {
+    onPrintJobCreated: null,
+    onPrintersChanged: null,
+}
+
+export function registerSocketHandlers(nextHandlers = {}) {
+    if (nextHandlers.onPrintJobCreated !== undefined) {
+        handlers.onPrintJobCreated = nextHandlers.onPrintJobCreated
+    }
+    if (nextHandlers.onPrintersChanged !== undefined) {
+        handlers.onPrintersChanged = nextHandlers.onPrintersChanged
+    }
+}
+
 /**
  * Inicializa a conexao Socket.io com o backend
- * @param {string} token - Token de autenticacao (remotePrinterSystemToken)
- * @returns {Promise<void>}
+ * @param {string} token - Token de autenticacao (agent key ou legacy systemToken)
+ * @param {Object} agentMeta - Metadados opcionais do agente ({ agentId, localUrl, version })
  */
-export async function initializeSocket(token) {
+export async function initializeSocket(token, agentMeta = {}) {
     if (socket) {
         console.log('[Socket] Already initialized, skipping...')
         return
@@ -34,18 +50,39 @@ export async function initializeSocket(token) {
         reconnection: true,
         reconnectionAttempts: MAX_RECONNECT_ATTEMPTS,
         reconnectionDelay: RECONNECT_DELAY_MS,
-        timeout: 10000,
-        // Enviar token no handshake para autenticacao futura
-        auth: {
-            token: systemToken
-        }
+        reconnectionDelayMax: 30000,
     })
 
-    // Event handlers
+    const authenticateAgentSocket = () => {
+        if (!isAgentMode()) return
+        socket.emit('create', 'authentication', {
+            strategy: 'agent',
+            token: systemToken,
+        }, async (error, authRes) => {
+            if (error) {
+                console.error('[Socket] Agent authentication failed:', error.message || error)
+                return
+            }
+            const agentId = authRes?.authentication?.agentId ?? agentMeta.agentId
+            console.log(`[Socket] Authenticated as printer agent (id=${agentId})`)
+            if (agentId) {
+                await remoteApi('PATCH', `printer-agents/${agentId}`, null, {
+                    is_online: true,
+                    local_url: agentMeta.localUrl || null,
+                    agent_version: agentMeta.version || '2.0.0',
+                    last_seen_at: new Date().toISOString(),
+                }).catch((err) => {
+                    console.warn('[Socket] Could not update agent metadata:', err.message)
+                })
+            }
+        })
+    }
+
     socket.on('connect', () => {
         isConnected = true
         reconnectAttempts = 0
-        console.log('[Socket] Connected to backend')
+        console.log(`[Socket] Connected to ${host} (id: ${socket.id})`)
+        authenticateAgentSocket()
     })
 
     socket.on('disconnect', (reason) => {
@@ -54,18 +91,34 @@ export async function initializeSocket(token) {
     })
 
     socket.on('connect_error', (error) => {
+        isConnected = false
         reconnectAttempts++
-        console.error(`[Socket] Connection error (attempt ${reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS}):`, error.message)
+        console.error(`[Socket] Connection error (${reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS}):`, error.message)
     })
 
-    socket.on('error', (error) => {
-        console.error('[Socket] Error:', error)
+    socket.on('print-jobs created', (job) => {
+        if (typeof handlers.onPrintJobCreated === 'function') {
+            Promise.resolve(handlers.onPrintJobCreated(job)).catch((err) => {
+                console.error('[Socket] Error handling print-jobs created:', err)
+            })
+        }
     })
 
-    // Aguardar conexao inicial
+    for (const evt of ['printers created', 'printers patched', 'printers removed']) {
+        socket.on(evt, (printer) => {
+            if (typeof handlers.onPrintersChanged === 'function') {
+                Promise.resolve(handlers.onPrintersChanged(evt, printer)).catch((err) => {
+                    console.error(`[Socket] Error handling ${evt}:`, err)
+                })
+            }
+        })
+    }
+
     return new Promise((resolve, reject) => {
         const timeout = setTimeout(() => {
-            reject(new Error('Socket connection timeout'))
+            if (!isConnected) {
+                reject(new Error('Socket connection timeout'))
+            }
         }, 15000)
 
         socket.once('connect', () => {
@@ -80,87 +133,69 @@ export async function initializeSocket(token) {
     })
 }
 
-/**
- * Verifica se o socket esta conectado
- * @returns {boolean}
- */
 export function isSocketConnected() {
     return isConnected && socket?.connected
 }
 
-/**
- * Publica um evento em um canal via servico REST
- * @param {string} channel - Nome do canal (ex: 'camera:192.168.1.100')
- * @param {string} event - Nome do evento (ex: 'frame')
- * @param {any} data - Dados do evento
- * @returns {Promise<Object>} - Resultado da publicacao
- */
 export async function publishToChannel(channel, event, data) {
-    if (!socket || !isConnected) {
-        console.warn(`[Socket] Cannot publish to ${channel}: not connected`)
+    if (!isConnected || !socket) {
         throw new Error('Socket not connected')
     }
+    if (isAgentMode()) {
+        // In new arcode3d-slicer backend, telemetry is synced via PATCH /printers/:id
+        return { skipped: true }
+    }
 
-    console.log(`[Socket] Publishing to channel: ${channel}, event: ${event}`)
-
-    // Usar o servico realtime-channels via Socket.io
     return new Promise((resolve, reject) => {
         socket.emit('create', 'realtime-channels', {
             channel,
             event,
             data,
-            token: systemToken
+            token: systemToken,
         }, (error, result) => {
             if (error) {
-                console.error(`[Socket] Publish error for ${channel}:`, error)
                 reject(error)
             } else {
-                console.log(`[Socket] Published to ${channel}: ${result?.subscribers || 0} subscribers`)
                 resolve(result)
             }
         })
     })
 }
 
-/**
- * Publica um frame de camera
- * @param {string} printerHost - IP da impressora
- * @param {Buffer|string} frameData - Dados do frame (Buffer ou base64)
- * @param {Object} metadata - Metadados adicionais
- * @returns {Promise<Object>}
- */
 export async function publishCameraFrame(printerHost, frameData, metadata = {}) {
-    // Converter Buffer para base64 se necessario
+    if (isAgentMode()) return { skipped: true }
     const base64Data = Buffer.isBuffer(frameData)
         ? frameData.toString('base64')
         : frameData
 
-    const frameSize = base64Data.length
-    console.log(`[Socket] Publishing camera frame for ${printerHost} (${Math.round(frameSize / 1024)}KB)`)
-
     return publishToChannel(`camera:${printerHost}`, 'frame', {
         frame: base64Data,
         timestamp: Date.now(),
-        ...metadata
+        ...metadata,
     })
 }
 
-/**
- * Publica status da impressora
- * @param {string} printerId - ID da impressora
- * @param {Object} status - Status da impressora
- * @returns {Promise<Object>}
- */
+export async function publishCameraError(printerHost, errorInfo = {}) {
+    if (isAgentMode()) return { skipped: true }
+    if (!isConnected || !socket) return { skipped: true }
+
+    return publishToChannel(`camera:${printerHost}`, 'error', {
+        error: errorInfo.message || 'Camera unavailable',
+        code: errorInfo.code || 'CAMERA_UNAVAILABLE',
+        printerOnline: errorInfo.printerOnline ?? null,
+        timestamp: Date.now(),
+        ...errorInfo,
+    })
+}
+
 export async function publishPrinterStatus(printerId, status) {
+    if (isAgentMode()) return { skipped: true }
     return publishToChannel(`printer:${printerId}:status`, 'update', {
         ...status,
-        timestamp: Date.now()
+        timestamp: Date.now(),
     })
 }
 
-/**
- * Desconecta o socket
- */
 export function disconnectSocket() {
     if (socket) {
         socket.disconnect()
@@ -169,4 +204,3 @@ export function disconnectSocket() {
         console.log('[Socket] Disconnected')
     }
 }
-

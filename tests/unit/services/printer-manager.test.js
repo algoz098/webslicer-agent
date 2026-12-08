@@ -16,6 +16,8 @@ vi.mock('../../../src/printers/bambu/bambu-connection.js', () => ({
 
 vi.mock('../../../src/printers/bambu/bambu-snapshot.js', () => ({
     getBambuSnapshot: vi.fn(),
+    getBambuSnapshotStatus: vi.fn(),
+    invalidateBambuSnapshot: vi.fn(),
 }))
 
 vi.mock('../../../src/printers/creality/creality-connection.js', () => ({
@@ -30,6 +32,8 @@ vi.mock('../../../src/printers/creality/k1-native-connection.js', () => ({
 
 vi.mock('../../../src/printers/creality/creality-snapshot.js', () => ({
     getK2Snapshot: vi.fn(),
+    getK2SnapshotStatus: vi.fn(),
+    invalidateK2Snapshot: vi.fn(),
 }))
 
 vi.mock('../../../src/services/remote-api.js', () => ({
@@ -41,8 +45,11 @@ import {
     sanitizeStateForApi,
     getPrinters,
     getPrinterByHost,
+    getPrinterSnapshot,
+    getPrinterSnapshotStatus,
     isSnapshotValid,
 } from '../../../src/services/printer-manager.js'
+import { getBambuSnapshot, getBambuSnapshotStatus } from '../../../src/printers/bambu/bambu-snapshot.js'
 
 describe('isValidNumber', () => {
     it('should return true for valid integers', () => {
@@ -182,6 +189,32 @@ describe('sanitizeStateForApi', () => {
         expect(result.currentLayer).toBe(50)
         expect(result.totalLayers).toBe(100)
     })
+
+    it('should preserve Bambu serial, ams (with ams.ams[].tray[]), and vt_tray for last_state', () => {
+        const result = sanitizeStateForApi({
+            online: true,
+            status: 'IDLE',
+            serial: '0309DA3B2101076',
+            ams: {
+                tray_now: '0',
+                ams: [
+                    {
+                        id: '0',
+                        tray: [{ id: '0', tray_type: 'PLA', tray_color: 'FFFFFFFF' }],
+                    },
+                ],
+            },
+            vt_tray: {
+                id: '254',
+                tray_type: 'PETG',
+                tray_color: '000000FF',
+            },
+        })
+
+        expect(result.serial).toBe('0309DA3B2101076')
+        expect(result.ams.ams[0].tray[0].tray_type).toBe('PLA')
+        expect(result.vt_tray.tray_type).toBe('PETG')
+    })
 })
 
 describe('isSnapshotValid', () => {
@@ -218,6 +251,47 @@ describe('isSnapshotValid', () => {
         }
 
         expect(isSnapshotValid(snapshot)).toBe(true)
+    })
+})
+
+describe('getPrinterSnapshot and getPrinterSnapshotStatus', () => {
+    it('should return null for disconnected printer even if cache still holds data', () => {
+        getBambuSnapshot.mockReturnValue({
+            data: Buffer.from('old-frame'),
+            timestamp: Date.now(),
+        })
+
+        const printer = {
+            type: 'bambu',
+            host: '192.168.1.55',
+            state: { online: false, status: 'OFFLINE' },
+            _disconnectReason: 'Printer MQTT connection lost',
+        }
+
+        expect(getPrinterSnapshot(printer)).toBeNull()
+
+        const status = getPrinterSnapshotStatus(printer)
+        expect(status.printerOnline).toBe(false)
+        expect(status.hasSnapshot).toBe(false)
+        expect(status.lastErrorCode).toBe('PRINTER_DISCONNECTED')
+        expect(status.lastError).toBe('Printer MQTT connection lost')
+    })
+
+    it('should return null if snapshot predates _disconnectedAt', () => {
+        const disconnectTime = Date.now()
+        getBambuSnapshot.mockReturnValue({
+            data: Buffer.from('old-frame'),
+            timestamp: disconnectTime - 500,
+        })
+
+        const printer = {
+            type: 'bambu',
+            host: '192.168.1.55',
+            state: { online: true, status: 'IDLE' },
+            _disconnectedAt: disconnectTime,
+        }
+
+        expect(getPrinterSnapshot(printer)).toBeNull()
     })
 })
 

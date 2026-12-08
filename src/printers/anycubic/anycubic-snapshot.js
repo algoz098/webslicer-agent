@@ -8,6 +8,7 @@ import { SNAPSHOT } from '../../config/constants.js'
 
 // Cache de snapshots por printerId
 const snapshots = new Map()
+const errors = new Map()
 
 // Intervalos de captura ativos
 const captureIntervals = new Map()
@@ -21,6 +22,26 @@ export function getAnycubicSnapshot(printerId) {
     return snapshots.get(printerId) || null
 }
 
+export function invalidateAnycubicSnapshot(printerId, reason = 'Printer disconnected', code = 'PRINTER_DISCONNECTED') {
+    if (!printerId) return
+    snapshots.delete(printerId)
+    errors.set(printerId, {
+        lastError: reason,
+        lastErrorCode: code,
+        failedAt: Date.now(),
+    })
+}
+
+export function getAnycubicSnapshotStatus(printerId) {
+    const err = errors.get(printerId) || null
+    return {
+        hasSnapshot: snapshots.has(printerId),
+        lastError: err?.lastError || null,
+        lastErrorCode: err?.lastErrorCode || null,
+        failedAt: err?.failedAt || null,
+    }
+}
+
 /**
  * Captura snapshot da camera via Cloud
  * @param {Object} printer - Dados da impressora
@@ -28,6 +49,15 @@ export function getAnycubicSnapshot(printerId) {
 async function captureSnapshot(printer) {
     const meta = printer.meta || {}
     if (!meta.anycubicToken || !meta.anycubicPrinterId) {
+        return
+    }
+
+    if (printer.state?.online === false) {
+        invalidateAnycubicSnapshot(
+            meta.anycubicPrinterId,
+            printer._disconnectReason || 'Printer is disconnected from client',
+            'PRINTER_DISCONNECTED',
+        )
         return
     }
 
@@ -41,9 +71,17 @@ async function captureSnapshot(printer) {
                 timestamp: Date.now(),
                 type: 'stream', // Anycubic retorna URL de stream, nao imagem
             })
+            errors.delete(meta.anycubicPrinterId)
+        } else {
+            invalidateAnycubicSnapshot(meta.anycubicPrinterId, 'No camera stream URL returned', 'CAMERA_UNAVAILABLE')
         }
     } catch (error) {
         console.error(`Failed to get Anycubic snapshot for ${printer.name}:`, error.message)
+        invalidateAnycubicSnapshot(
+            meta.anycubicPrinterId,
+            error?.message || 'Failed to get Anycubic camera snapshot',
+            error?.code || 'CAMERA_CAPTURE_FAILED',
+        )
     }
 }
 

@@ -1,77 +1,259 @@
 /**
- * Captura de snapshots nativa para Creality K2
- * Integra cliente WebRTC e decoder de frames
- * Substitui a dependencia do go2rtc
+ * Captura de keyframes H264 nativa para Creality K2 / K2 Plus via WebRTC (werift), sem ffmpeg.
+ * Suporta sinalizacao HTTP (:8000) e HTTPS criptografada (:videoPort / :443) com videoToken,
+ * solicitacao ativa de keyframe via RTCP PLI e auto-descoberta/refresh de configuracao.
  */
 
 import { K2WebRTCClient } from './k2-webrtc-client.js'
 import { K2FrameDecoder } from './k2-frame-decoder.js'
+import { fetchCrealityVideoConfig } from './k1-native-connection.js'
 
-// Timeout para esperar um keyframe completo (IDR)
-const KEYFRAME_WAIT_TIMEOUT_MS = 5000
-// Intervalo de polling para verificar keyframe
-const KEYFRAME_POLL_INTERVAL_MS = 50
-// Tempo minimo de conexao antes de capturar (para estabilizar)
-const CONNECTION_STABILIZE_MS = 500
-
-// Cache de conexoes ativas para reutilizacao
+const CONNECTION_STABILIZE_MS = 400
+const PLI_RETRY_DELAY_MS = 450
 const activeConnections = new Map()
-
-// Decoder compartilhado
 const decoder = new K2FrameDecoder()
 
+function extractSpsPpsFromPayload(payload) {
+    const found = []
+    if (!payload || payload.length < 2) return found
+    const nalType = payload[0] & 0x1f
+    if (nalType === 7 || nalType === 8) {
+        found.push({ type: nalType, nal: payload })
+    } else if (nalType === 24) {
+        let offset = 1
+        while (offset + 2 <= payload.length) {
+            const size = payload.readUInt16BE(offset)
+            offset += 2
+            if (size > 0 && offset + size <= payload.length) {
+                const sub = payload.subarray(offset, offset + size)
+                const subType = sub[0] & 0x1f
+                if (subType === 7 || subType === 8) {
+                    found.push({ type: subType, nal: sub })
+                }
+            }
+            offset += size
+        }
+    }
+    return found
+}
+
+function collectCompleteKeyframe(client, timeout) {
+    return new Promise((resolve, reject) => {
+        const idrPayloads = []
+        let latestSps = client._lastSps || null
+        let latestPps = client._lastPps || null
+        let collectingIdr = false
+        let settled = false
+        let timer = null
+        let pliRetryTimer = null
+
+        const cleanup = () => {
+            client.onFrame = null
+            client.onDisconnect = null
+            if (timer) clearTimeout(timer)
+            if (pliRetryTimer) clearTimeout(pliRetryTimer)
+        }
+
+        const finishSuccess = () => {
+            if (settled) return
+            settled = true
+            cleanup()
+
+            if (latestSps) client._lastSps = latestSps
+            if (latestPps) client._lastPps = latestPps
+
+            const nals = []
+            if (latestSps) nals.push(latestSps)
+            if (latestPps) nals.push(latestPps)
+            const body = decoder.createAnnexBStream(nals)
+            const idrAnnexB = decoder.reassembleToAnnexB(idrPayloads)
+            resolve(Buffer.concat([body, idrAnnexB]))
+        }
+
+        timer = setTimeout(() => {
+            if (settled) return
+            settled = true
+            cleanup()
+            if (idrPayloads.length > 0 && (latestSps || latestPps)) {
+                try {
+                    const nals = []
+                    if (latestSps) nals.push(latestSps)
+                    if (latestPps) nals.push(latestPps)
+                    resolve(Buffer.concat([decoder.createAnnexBStream(nals), decoder.reassembleToAnnexB(idrPayloads)]))
+                    return
+                } catch {
+                    // fall through
+                }
+            }
+            const err = new Error('Timeout waiting for H264 keyframe from K2 WebRTC')
+            err.code = 'CAMERA_TIMEOUT'
+            reject(err)
+        }, timeout)
+
+        client.onDisconnect = (state) => {
+            if (settled) return
+            settled = true
+            cleanup()
+            const err = new Error(`K2 WebRTC connection lost (state: ${state})`)
+            err.code = 'CAMERA_DISCONNECTED'
+            reject(err)
+        }
+
+        client.onFrame = (payload) => {
+            if (settled || !payload || payload.length < 2) return
+
+            for (const item of extractSpsPpsFromPayload(payload)) {
+                if (item.type === 7) {
+                    latestSps = item.nal
+                    client._lastSps = item.nal
+                }
+                if (item.type === 8) {
+                    latestPps = item.nal
+                    client._lastPps = item.nal
+                }
+            }
+
+            const nalType = payload[0] & 0x1f
+
+            if (nalType === 5) {
+                // Single-packet IDR frame
+                idrPayloads.length = 0
+                idrPayloads.push(payload)
+                if (latestSps && latestPps) {
+                    finishSuccess()
+                }
+                return
+            }
+
+            if (nalType === 28) {
+                const fuHeader = payload[1]
+                const fragmentNalType = fuHeader & 0x1f
+                const isStart = (fuHeader & 0x80) !== 0
+                const isEnd = (fuHeader & 0x40) !== 0
+
+                if (fragmentNalType === 5) {
+                    if (isStart) {
+                        idrPayloads.length = 0
+                        collectingIdr = true
+                    }
+                    if (collectingIdr) {
+                        idrPayloads.push(payload)
+                        if (isEnd && latestSps && latestPps) {
+                            finishSuccess()
+                        }
+                    }
+                }
+            }
+        }
+
+        // Solicitar keyframe ativamente via RTCP PLI (fundamental para conexoes reutilizadas)
+        client.requestKeyframe?.().catch(() => {})
+        pliRetryTimer = setTimeout(() => {
+            if (!settled && idrPayloads.length === 0) {
+                client.requestKeyframe?.().catch(() => {})
+            }
+        }, PLI_RETRY_DELAY_MS)
+    })
+}
+
+function buildWebRtcOptions(options = {}) {
+    return {
+        videoEncryption: options.videoEncryption,
+        videoPort: options.videoPort,
+        videoToken: options.videoToken,
+        features: options.features,
+        secureConnection: options.secureConnection,
+        fallbackToHttp: options.fallbackToHttp,
+        timeout: options.timeout,
+    }
+}
+
+function shouldAttemptConfigRefresh(error, options) {
+    if (options.autoResolveConfig === false && typeof options.resolveConfig !== 'function') {
+        return false
+    }
+    if (error?.code === 'CAMERA_AUTH_FAILED') return true
+    const status = error?.response?.status
+    if (status === 401 || status === 403) return true
+    // Se nao tinhamos config criptografada e HTTP :8000 foi recusado, tentar descobrir /info + getToken
+    if (!options.videoEncryption && (error?.code === 'ECONNREFUSED' || error?.code === 'ECONNRESET')) {
+        return true
+    }
+    return false
+}
+
 /**
- * Captura um snapshot da camera K2 via WebRTC nativo
- * @param {string} ip - IP da impressora K2
- * @param {Object} options - Opcoes de captura
- * @param {boolean} options.reuseConnection - Reutilizar conexao existente (default: true)
- * @param {number} options.timeout - Timeout em ms (default: 10000)
- * @returns {Promise<Buffer>} Buffer com imagem JPEG
+ * Captura um keyframe H264 Annex-B completo (SPS + PPS + IDR) da camera K2 via WebRTC nativo.
  */
-export async function captureK2Snapshot(ip, options = {}) {
+export async function captureK2Snapshot(ip, options = {}, _retried = false) {
     const {
         reuseConnection = true,
         timeout = 10000,
+        resolveConfig = null,
     } = options
 
+    const webrtcOptions = buildWebRtcOptions(options)
     let client = null
     let shouldDisconnect = false
 
     try {
-        // Verificar se ja existe conexao ativa
         if (reuseConnection && activeConnections.has(ip)) {
             client = activeConnections.get(ip)
-            if (!client.isConnected()) {
-                // Conexao inativa, remover e criar nova
+            if (!client.isConnected() || client.hasConfigChanged?.(webrtcOptions)) {
                 client.disconnect()
                 activeConnections.delete(ip)
                 client = null
             }
         }
 
-        // Criar nova conexao se necessario
         if (!client) {
-            client = new K2WebRTCClient(ip)
+            client = new K2WebRTCClient(ip, webrtcOptions)
             await client.connect()
-
             if (reuseConnection) {
                 activeConnections.set(ip, client)
             } else {
                 shouldDisconnect = true
             }
-
-            // Aguardar conexao estabilizar
-            await sleep(CONNECTION_STABILIZE_MS)
+            await new Promise((r) => setTimeout(r, CONNECTION_STABILIZE_MS))
         }
 
-        // Coletar NAL units ate formar um frame completo
-        const nalUnits = await collectKeyframe(client, timeout)
+        const annexB = await collectCompleteKeyframe(client, timeout)
+        console.log(`> K2 H264 Keyframe: Capturado ${annexB.length} bytes de ${ip}`)
+        return annexB
+    } catch (error) {
+        if (reuseConnection && client) {
+            if (activeConnections.get(ip) === client) {
+                activeConnections.delete(ip)
+            }
+            shouldDisconnect = true
+        }
 
-        // Decodificar para JPEG
-        const jpegBuffer = await decoder.decodeRtpPayloads(nalUnits)
+        if (!_retried && shouldAttemptConfigRefresh(error, options)) {
+            const resolver = typeof resolveConfig === 'function'
+                ? resolveConfig
+                : () => fetchCrealityVideoConfig(ip, { timeoutMs: 2500 })
+            try {
+                const resolved = await resolver()
+                if (resolved && (resolved.videoToken || resolved.videoEncryption || resolved.videoPort)) {
+                    return await captureK2Snapshot(
+                        ip,
+                        {
+                            ...options,
+                            videoEncryption: resolved.videoEncryption,
+                            videoPort: resolved.videoPort,
+                            videoToken: resolved.videoToken,
+                            features: resolved.features,
+                            secureConnection: resolved.secureConnection,
+                        },
+                        true,
+                    )
+                }
+            } catch {
+                // manter erro original caso refresh falhe
+            }
+        }
 
-        console.log(`> K2 Snapshot: Capturado ${jpegBuffer.length} bytes de ${ip}`)
-        return jpegBuffer
+        throw error
     } finally {
         if (shouldDisconnect && client) {
             client.disconnect()
@@ -79,81 +261,13 @@ export async function captureK2Snapshot(ip, options = {}) {
     }
 }
 
-/**
- * Coleta NAL units ate formar um keyframe completo
- * @param {K2WebRTCClient} client - Cliente WebRTC
- * @param {number} timeout - Timeout em ms
- * @returns {Promise<Buffer[]>} Array de NAL units
- */
-async function collectKeyframe(client, timeout) {
-    return new Promise((resolve, reject) => {
-        const nalUnits = []
-        let hasKeyframe = false
-        let frameComplete = false
-        const startTime = Date.now()
-
-        const checkTimeout = () => {
-            if (Date.now() - startTime > timeout) {
-                client.onFrame = null
-                reject(new Error('Timeout waiting for keyframe'))
-                return true
-            }
-            return false
-        }
-
-        // Handler para receber frames
-        client.onFrame = (payload, timestamp) => {
-            if (checkTimeout()) return
-            if (frameComplete) return
-
-            nalUnits.push(payload)
-
-            // Verificar se e um IDR frame (keyframe)
-            if (payload.length > 0) {
-                const nalType = payload[0] & 0x1f
-                if (nalType === 5) { // IDR
-                    hasKeyframe = true
-                }
-            }
-
-            // Se ja temos keyframe e recebemos packets suficientes
-            // assumir que o frame esta completo
-            if (hasKeyframe && nalUnits.length >= 10) {
-                frameComplete = true
-                client.onFrame = null
-                resolve([...nalUnits])
-            }
-        }
-
-        // Fallback timeout
-        setTimeout(() => {
-            if (!frameComplete) {
-                client.onFrame = null
-                if (nalUnits.length > 0) {
-                    resolve([...nalUnits])
-                } else {
-                    reject(new Error('No frames received'))
-                }
-            }
-        }, timeout)
-    })
-}
-
-/**
- * Desconecta todas as conexoes ativas
- */
 export function disconnectAll() {
-    for (const [ip, client] of activeConnections) {
+    for (const [, client] of activeConnections) {
         client.disconnect()
     }
     activeConnections.clear()
-    decoder.cleanup()
 }
 
-/**
- * Desconecta uma conexao especifica
- * @param {string} ip - IP da impressora
- */
 export function disconnect(ip) {
     if (activeConnections.has(ip)) {
         activeConnections.get(ip).disconnect()
@@ -161,9 +275,4 @@ export function disconnect(ip) {
     }
 }
 
-function sleep(ms) {
-    return new Promise(resolve => setTimeout(resolve, ms))
-}
-
 export default { captureK2Snapshot, disconnect, disconnectAll }
-

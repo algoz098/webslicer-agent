@@ -14,14 +14,21 @@ export {
     discoverAnycubicPrintersOnLan,
     connectToAnycubicPrinterLan,
     disconnectAnycubicPrinterLan,
-    getAnycubicLanClient
+    getAnycubicLanClient,
+    setAnycubicFilamentSlot
 } from './anycubic-connection.js'
 export {
     createAnycubicMqttClient,
     AnycubicPrintStatus,
     mapPrintStatus
 } from './anycubic-mqtt-client.js'
-export { getAnycubicSnapshot, startAnycubicSnapshotCapture, stopAnycubicSnapshotCapture } from './anycubic-snapshot.js'
+export {
+    getAnycubicSnapshot,
+    invalidateAnycubicSnapshot,
+    getAnycubicSnapshotStatus,
+    startAnycubicSnapshotCapture,
+    stopAnycubicSnapshotCapture,
+} from './anycubic-snapshot.js'
 export {
     discoverPrinters as discoverAnycubicPrinters,
     createAnycubicLanClient,

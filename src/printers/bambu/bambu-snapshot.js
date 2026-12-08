@@ -5,7 +5,7 @@
 import { captureBambuSnapshot } from '../../bambu-camera.js'
 import { createSnapshotCache } from '../../utils/snapshot-cache.js'
 import { SNAPSHOT } from '../../config/constants.js'
-import { publishCameraFrame, isSocketConnected } from '../../services/backend-socket.js'
+import { publishCameraFrame, publishCameraError, isSocketConnected } from '../../services/backend-socket.js'
 
 // Cache de snapshots Bambu
 const bambuCache = createSnapshotCache('Bambu')
@@ -18,6 +18,9 @@ export function stopSnapshotCapture(printer) {
     if (printer.snapshotTimeoutId) {
         clearTimeout(printer.snapshotTimeoutId)
         printer.snapshotTimeoutId = null
+    }
+    if (printer?.host) {
+        bambuCache.invalidate(printer.host, 'Snapshot capture stopped', 'CAMERA_STOPPED')
     }
 }
 
@@ -38,6 +41,15 @@ export function startBambuSnapshotCapture(printer) {
     console.log(`> Starting automatic snapshot capture for Bambu printer: ${printer.name}`)
 
     const captureSnapshot = async () => {
+        if (printer.state?.online === false) {
+            bambuCache.invalidate(
+                printer.host,
+                printer._disconnectReason || 'Printer is disconnected from client',
+                'PRINTER_DISCONNECTED',
+            )
+            return
+        }
+
         if (!bambuCache.canCapture(printer.host, printer.name)) {
             return
         }
@@ -58,6 +70,14 @@ export function startBambuSnapshotCapture(printer) {
             }
         } catch (error) {
             bambuCache.recordFailure(printer.host, printer.name, error)
+            if (isSocketConnected()) {
+                publishCameraError(printer.host, {
+                    printerName: printer.name,
+                    code: error?.code || 'CAMERA_CAPTURE_FAILED',
+                    message: error?.message || 'Failed to capture Bambu camera snapshot',
+                    printerOnline: printer.state?.online !== false,
+                }).catch(() => {})
+            }
         }
     }
 
@@ -88,5 +108,13 @@ export function startBambuSnapshotCapture(printer) {
  */
 export function getBambuSnapshot(host) {
     return bambuCache.get(host)
+}
+
+export function invalidateBambuSnapshot(host, reason, code) {
+    bambuCache.invalidate(host, reason, code)
+}
+
+export function getBambuSnapshotStatus(host) {
+    return bambuCache.getStatus(host)
 }
 

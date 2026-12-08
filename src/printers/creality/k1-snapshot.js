@@ -6,7 +6,7 @@
 import http from 'http'
 import { createSnapshotCache } from '../../utils/snapshot-cache.js'
 import { SNAPSHOT } from '../../config/constants.js'
-import { publishCameraFrame, isSocketConnected } from '../../services/backend-socket.js'
+import { publishCameraFrame, publishCameraError, isSocketConnected } from '../../services/backend-socket.js'
 
 // Cache de snapshots K1
 const k1Cache = createSnapshotCache('K1')
@@ -27,35 +27,64 @@ const k1HttpAgent = new http.Agent({
 function captureK1Snapshot(host, timeout = 10000) {
     return new Promise((resolve, reject) => {
         const url = `http://${host}:8080/?action=snapshot&timestamp=${Date.now()}`
+        let settled = false
+        const fail = (err) => {
+            if (settled) return
+            settled = true
+            reject(err)
+        }
 
         const req = http.get(url, { agent: k1HttpAgent, timeout }, (res) => {
             if (res.statusCode !== 200) {
-                reject(new Error(`HTTP ${res.statusCode}: ${res.statusMessage}`))
+                res.resume()
+                const err = new Error(`HTTP ${res.statusCode}: ${res.statusMessage}`)
+                err.code = `HTTP_${res.statusCode}`
+                fail(err)
                 return
             }
 
             const chunks = []
             res.on('data', chunk => chunks.push(chunk))
             res.on('end', () => {
+                if (!res.complete) {
+                    const err = new Error('Camera stream interrupted before completion')
+                    err.code = 'CAMERA_STREAM_INTERRUPTED'
+                    fail(err)
+                    return
+                }
                 const buffer = Buffer.concat(chunks)
 
                 // Verificar magic bytes JPEG (FFD8FF)
                 if (buffer.length < 3 || buffer[0] !== 0xFF || buffer[1] !== 0xD8 || buffer[2] !== 0xFF) {
-                    reject(new Error('Invalid JPEG data received'))
+                    const err = new Error('Invalid JPEG data received')
+                    err.code = 'INVALID_CAMERA_DATA'
+                    fail(err)
                     return
                 }
 
-                resolve(buffer)
+                if (!settled) {
+                    settled = true
+                    resolve(buffer)
+                }
             })
-            res.on('error', reject)
+            res.on('close', () => {
+                if (!settled && !res.complete) {
+                    const err = new Error('Camera connection closed unexpectedly')
+                    err.code = 'CAMERA_CONNECTION_CLOSED'
+                    fail(err)
+                }
+            })
+            res.on('error', fail)
         })
 
         req.on('timeout', () => {
             req.destroy()
-            reject(new Error('Request timeout'))
+            const err = new Error('Request timeout')
+            err.code = 'CAMERA_TIMEOUT'
+            fail(err)
         })
 
-        req.on('error', reject)
+        req.on('error', fail)
     })
 }
 
@@ -67,6 +96,9 @@ export function stopK1SnapshotCapture(printer) {
     if (printer.snapshotTimeoutId) {
         clearTimeout(printer.snapshotTimeoutId)
         printer.snapshotTimeoutId = null
+    }
+    if (printer?.host) {
+        k1Cache.invalidate(printer.host, 'Snapshot capture stopped', 'CAMERA_STOPPED')
     }
 }
 
@@ -87,6 +119,15 @@ export function startK1SnapshotCapture(printer) {
     console.log(`> Starting automatic snapshot capture for K1 printer: ${printer.name}`)
 
     const captureSnapshot = async () => {
+        if (printer.state?.online === false) {
+            k1Cache.invalidate(
+                printer.host,
+                printer._disconnectReason || 'Printer is disconnected from client',
+                'PRINTER_DISCONNECTED',
+            )
+            return
+        }
+
         if (!k1Cache.canCapture(printer.host, printer.name)) {
             return
         }
@@ -104,6 +145,14 @@ export function startK1SnapshotCapture(printer) {
             }
         } catch (error) {
             k1Cache.recordFailure(printer.host, printer.name, error)
+            if (isSocketConnected()) {
+                publishCameraError(printer.host, {
+                    printerName: printer.name,
+                    code: error?.code || 'CAMERA_CAPTURE_FAILED',
+                    message: error?.message || 'Failed to capture K1 camera snapshot',
+                    printerOnline: printer.state?.online !== false,
+                }).catch(() => {})
+            }
         }
     }
 
@@ -134,5 +183,13 @@ export function startK1SnapshotCapture(printer) {
  */
 export function getK1Snapshot(host) {
     return k1Cache.get(host)
+}
+
+export function invalidateK1Snapshot(host, reason, code) {
+    k1Cache.invalidate(host, reason, code)
+}
+
+export function getK1SnapshotStatus(host) {
+    return k1Cache.getStatus(host)
 }
 

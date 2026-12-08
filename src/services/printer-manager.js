@@ -3,15 +3,17 @@
  * Coordena conexoes e sincronizacao de estado
  */
 
-import { isBambuPrinter, isCrealityKlipperPrinter, isK1NativePrinter, isAnycubicPrinter, isAnycubicLanPrinter, SYNC, SNAPSHOT } from '../config/constants.js'
+import { isBambuPrinter, isCrealityKlipperPrinter, isK1NativePrinter, isAnycubicPrinter, isAnycubicLanPrinter, isMoonrakerPrinter, isOctoprintPrinter, SYNC, SNAPSHOT } from '../config/constants.js'
+import { connectToMoonrakerPrinter, connectToOctoprintPrinter, disconnectMoonrakerPrinter } from '../printers/moonraker/moonraker-connection.js'
 import { connectToBambuPrinter, disconnectBambuPrinter } from '../printers/bambu/bambu-connection.js'
-import { getBambuSnapshot } from '../printers/bambu/bambu-snapshot.js'
+import * as bambuSnapshot from '../printers/bambu/bambu-snapshot.js'
 import { connectToCrealityPrinter, disconnectCrealityPrinter } from '../printers/creality/creality-connection.js'
 import { connectToK1Native, disconnectK1Native } from '../printers/creality/k1-native-connection.js'
-import { getK2Snapshot } from '../printers/creality/creality-snapshot.js'
-import { getK1Snapshot } from '../printers/creality/k1-snapshot.js'
-import { connectToAnycubicPrinter, disconnectAnycubicPrinter, getAnycubicSnapshot, connectToAnycubicPrinterLan, disconnectAnycubicPrinterLan } from '../printers/anycubic/index.js'
-import { remoteApi } from './remote-api.js'
+import * as crealitySnapshot from '../printers/creality/creality-snapshot.js'
+import * as k1Snapshot from '../printers/creality/k1-snapshot.js'
+import * as anycubicModule from '../printers/anycubic/index.js'
+import { isAgentMode, normalizePrinterRecord, remoteApi } from './remote-api.js'
+import { mergeFilamentOverridesIntoState } from './filament-store.js'
 
 // Estado global das impressoras
 let printers = []
@@ -45,8 +47,12 @@ export function sanitizeStateForApi(state) {
         status,
     }
 
-    // Campos opcionais de string
+    // Campos opcionais de string e estruturas complexas (ex: Bambu serial / AMS / vt_tray)
     if (state.file) result.file = state.file
+    if (state.serial) result.serial = state.serial
+    if (state.ams && typeof state.ams === 'object') result.ams = state.ams
+    if (state.vt_tray && typeof state.vt_tray === 'object') result.vt_tray = state.vt_tray
+    if (state.box && typeof state.box === 'object') result.box = state.box
 
     // Campos numericos - so incluir se forem numeros validos
     if (isValidNumber(state.progress)) result.progress = state.progress
@@ -84,12 +90,22 @@ export function getPrinterByHost(host) {
     return printers.find(p => p.host === host)
 }
 
+export function getPrinterById(id) {
+    const numId = Number(id)
+    return printers.find(p => Number(p.id) === numId || String(p._id) === String(id))
+}
+
+export async function reloadPrinters(newPrintersList) {
+    disconnectAllPrinters()
+    await initializePrinters((newPrintersList || []).map(normalizePrinterRecord))
+}
+
 /**
  * Inicializa as impressoras e inicia conexoes
  * @param {Array} printersList - Lista de impressoras
  */
 export async function initializePrinters(printersList) {
-    printers = printersList
+    printers = (printersList || []).map(normalizePrinterRecord)
     console.log('> connecting to printers...')
 
     for (const printer of printers) {
@@ -103,13 +119,23 @@ export async function initializePrinters(printersList) {
             })
         } else if (isAnycubicLanPrinter(printer.type)) {
             // Anycubic LAN - conexao local via SSDP/MQTT
-            connectToAnycubicPrinterLan(printer, { autoDiscover: !printer.host }).catch(error => {
+            anycubicModule.connectToAnycubicPrinterLan(printer, { autoDiscover: !printer.host }).catch(error => {
                 console.error(`> Failed to connect to Anycubic LAN ${printer.name}:`, error.message)
             })
         } else if (isAnycubicPrinter(printer.type)) {
             // Anycubic Cloud
-            connectToAnycubicPrinter(printer).catch(error => {
+            anycubicModule.connectToAnycubicPrinter(printer).catch(error => {
                 console.error(`> Failed to connect to Anycubic ${printer.name}:`, error.message)
+            })
+        }
+
+        if (isMoonrakerPrinter(printer.type)) {
+            connectToMoonrakerPrinter(printer).catch(error => {
+                console.error(`> Failed to connect to Moonraker ${printer.name} (${printer.host}):`, error.message)
+            })
+        } else if (isOctoprintPrinter(printer.type)) {
+            connectToOctoprintPrinter(printer).catch(error => {
+                console.error(`> Failed to connect to OctoPrint ${printer.name} (${printer.host}):`, error.message)
             })
         }
 
@@ -154,6 +180,20 @@ async function updateRemotePrinters() {
                             color: slot.color ? `rgb(${slot.color.r},${slot.color.g},${slot.color.b})` : null,
                             materialType: slot.materialType,
                         }))
+                })
+            }
+            if (isAgentMode()) {
+                const baseRemoteState = {
+                    ...(sanitizedState || {}),
+                    serial: printer.serial || sanitizedState?.serial || undefined,
+                    ...(filaments.length > 0 ? { filaments } : {}),
+                }
+                const mergedRemoteState = mergeFilamentOverridesIntoState(printer, baseRemoteState)
+                return remoteApi('PATCH', `printers/${printer.id}`, null, {
+                    is_online: Boolean(sanitizedState?.online),
+                    status: sanitizedState?.status || 'OFFLINE',
+                    last_state: JSON.stringify(mergedRemoteState),
+                    last_seen_at: new Date().toISOString(),
                 })
             }
             return remoteApi('PATCH', `printers/${printer._id}`, null, {
@@ -208,9 +248,12 @@ export function disconnectAllPrinters() {
         } else if (isCrealityKlipperPrinter(printer.type)) {
             disconnectCrealityPrinter(printer)
         } else if (isAnycubicLanPrinter(printer.type)) {
-            disconnectAnycubicPrinterLan(printer)
+            anycubicModule.disconnectAnycubicPrinterLan(printer)
         } else if (isAnycubicPrinter(printer.type)) {
-            disconnectAnycubicPrinter(printer)
+            anycubicModule.disconnectAnycubicPrinter(printer)
+        }
+        if (isMoonrakerPrinter(printer.type) || isOctoprintPrinter(printer.type)) {
+            disconnectMoonrakerPrinter(printer)
         }
         if (isBambuPrinter(printer.type)) {
             disconnectBambuPrinter(printer)
@@ -218,25 +261,98 @@ export function disconnectAllPrinters() {
     }
 }
 
+function isK2LikePrinter(printer) {
+    return printer?.type === 'k2' || `${printer?.name || ''} ${printer?.model || ''}`.toLowerCase().includes('k2')
+}
+
 /**
- * Obtem snapshot de uma impressora
+ * Obtem snapshot de uma impressora (retorna null se impressora estiver desconectada)
  * @param {Object} printer - Dados da impressora
  * @returns {Object|null} - Dados do snapshot ou null
  */
 export function getPrinterSnapshot(printer) {
+    if (!printer || printer.camera === false || printer.state?.online === false) {
+        return null
+    }
+
+    let snapshot = null
     if (isBambuPrinter(printer.type)) {
-        return getBambuSnapshot(printer.host)
+        snapshot = bambuSnapshot.getBambuSnapshot(printer.host)
+    } else if (isK2LikePrinter(printer)) {
+        snapshot = crealitySnapshot.getK2Snapshot(printer.host)
+    } else if (isK1NativePrinter(printer.type)) {
+        snapshot = k1Snapshot.getK1Snapshot(printer.host)
+    } else if (isAnycubicPrinter(printer.type)) {
+        snapshot = anycubicModule.getAnycubicSnapshot(printer.meta?.anycubicPrinterId)
     }
-    if (printer.type === 'k2') {
-        return getK2Snapshot(printer.host)
+
+    if (snapshot && printer._disconnectedAt && snapshot.timestamp <= printer._disconnectedAt) {
+        return null
     }
-    if (isK1NativePrinter(printer.type)) {
-        return getK1Snapshot(printer.host)
+
+    return snapshot
+}
+
+/**
+ * Obtem status detalhado do snapshot/camera de uma impressora
+ * @param {Object} printer - Dados da impressora
+ * @returns {Object}
+ */
+export function getPrinterSnapshotStatus(printer) {
+    const printerOnline = printer?.state?.online !== false
+    const cameraEnabled = printer?.camera !== false
+
+    let cacheStatus = null
+    if (printer?.host && isBambuPrinter(printer.type) && typeof bambuSnapshot.getBambuSnapshotStatus === 'function') {
+        cacheStatus = bambuSnapshot.getBambuSnapshotStatus(printer.host)
+    } else if (printer?.host && isK2LikePrinter(printer) && typeof crealitySnapshot.getK2SnapshotStatus === 'function') {
+        cacheStatus = crealitySnapshot.getK2SnapshotStatus(printer.host)
+    } else if (printer?.host && isK1NativePrinter(printer.type) && typeof k1Snapshot.getK1SnapshotStatus === 'function') {
+        cacheStatus = k1Snapshot.getK1SnapshotStatus(printer.host)
+    } else if (printer && isAnycubicPrinter(printer.type) && typeof anycubicModule.getAnycubicSnapshotStatus === 'function') {
+        cacheStatus = anycubicModule.getAnycubicSnapshotStatus(printer.meta?.anycubicPrinterId)
     }
-    if (isAnycubicPrinter(printer.type)) {
-        return getAnycubicSnapshot(printer.meta?.anycubicPrinterId)
+
+    if (!printerOnline) {
+        return {
+            ...(cacheStatus || {}),
+            hasSnapshot: false,
+            printerOnline: false,
+            printerStatus: printer?.state?.status || 'OFFLINE',
+            cameraEnabled,
+            disconnectedAt: printer?._disconnectedAt || null,
+            lastError: cacheStatus?.lastError || printer?._disconnectReason || 'Printer is disconnected from client',
+            lastErrorCode: cacheStatus?.lastErrorCode || 'PRINTER_DISCONNECTED',
+        }
     }
-    return null
+
+    return {
+        ...(cacheStatus || {}),
+        hasSnapshot: Boolean(cacheStatus?.hasSnapshot),
+        printerOnline: true,
+        printerStatus: printer?.state?.status || null,
+        cameraEnabled,
+        disconnectedAt: null,
+    }
+}
+
+/**
+ * Invalida qualquer snapshot em cache para uma impressora
+ * @param {Object} printer - Dados da impressora
+ * @param {string} [reason] - Motivo da invalidacao
+ * @param {string} [code] - Codigo do erro
+ */
+export function invalidatePrinterSnapshot(printer, reason = 'Printer disconnected', code = 'PRINTER_DISCONNECTED') {
+    if (!printer) return
+    if (printer.host && isBambuPrinter(printer.type) && typeof bambuSnapshot.invalidateBambuSnapshot === 'function') {
+        bambuSnapshot.invalidateBambuSnapshot(printer.host, reason, code)
+    } else if (printer.host && isK2LikePrinter(printer) && typeof crealitySnapshot.invalidateK2Snapshot === 'function') {
+        crealitySnapshot.invalidateK2Snapshot(printer.host, reason, code)
+    } else if (printer.host && isK1NativePrinter(printer.type) && typeof k1Snapshot.invalidateK1Snapshot === 'function') {
+        k1Snapshot.invalidateK1Snapshot(printer.host, reason, code)
+    } else if (isAnycubicPrinter(printer.type) && typeof anycubicModule.invalidateAnycubicSnapshot === 'function') {
+        anycubicModule.invalidateAnycubicSnapshot(printer.meta?.anycubicPrinterId, reason, code)
+    }
 }
 
 /**

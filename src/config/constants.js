@@ -2,11 +2,26 @@
  * Constantes e configuracoes do sistema
  */
 
+const ENV_API_URL = process.env.WEBSLICER_API_URL || process.env.ARCODE_API_URL
+const ENV_WEBSLICER_URL = process.env.WEBSLICER_URL || process.env.ARCODE_WEBSLICER_URL
+const ENV_AGENT_KEY = process.env.WEBSLICER_AGENT_KEY || process.env.ARCODE_AGENT_KEY
+
 // Configuracoes de API remota
 export const API_CONFIG = {
-    HOST: process.env.HOST || 'https://3d-api.arcode.online',
+    HOST: ENV_API_URL || process.env.HOST || (ENV_AGENT_KEY ? 'https://slicer.arcode.online' : 'https://3d-api.arcode.online'),
+    WEBSLICER_URL: ENV_WEBSLICER_URL || ENV_API_URL || 'https://slicer.arcode.online',
     USER: 'system@arcode.online',
     PASSWORD: process.env.PASSWORD || '',
+    AGENT_KEY: ENV_AGENT_KEY || '',
+    DEFAULT_PORT: Number(process.env.PORT || 31337),
+    LOCAL_ONLY: process.env.LOCAL_ONLY === 'true' || (!ENV_AGENT_KEY && !process.env.PASSWORD),
+}
+
+export function applyRuntimeAgentCredentials({ apiUrl, webslicerUrl, agentKey }) {
+    if (apiUrl) API_CONFIG.HOST = apiUrl
+    if (webslicerUrl) API_CONFIG.WEBSLICER_URL = webslicerUrl
+    API_CONFIG.AGENT_KEY = agentKey || ''
+    API_CONFIG.LOCAL_ONLY = !API_CONFIG.AGENT_KEY && !API_CONFIG.PASSWORD
 }
 
 // Configuracoes de reconexao
@@ -76,9 +91,25 @@ export const PRINTER_TYPES = {
  * @returns {boolean}
  */
 export function isBambuPrinter(type) {
-    return type === PRINTER_TYPES.BAMBU ||
-           type === PRINTER_TYPES.A1_MINI ||
-           type === PRINTER_TYPES.A1
+    const t = String(type || '').toLowerCase()
+    return t === PRINTER_TYPES.BAMBU ||
+           t === 'bambulab' ||
+           t === 'bambu_lab' ||
+           t === PRINTER_TYPES.A1_MINI ||
+           t === PRINTER_TYPES.A1 ||
+           t.startsWith('a1') ||
+           t.startsWith('p1') ||
+           t.startsWith('x1') ||
+           t.startsWith('h2')
+}
+
+export function isMoonrakerPrinter(type) {
+    const t = String(type || '').toLowerCase()
+    return t === 'moonraker' || t === 'klipper'
+}
+
+export function isOctoprintPrinter(type) {
+    return String(type || '').toLowerCase() === 'octoprint'
 }
 
 /**

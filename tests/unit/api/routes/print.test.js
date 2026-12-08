@@ -39,6 +39,14 @@ vi.mock('../../../../src/printers/anycubic/anycubic-connection.js', () => ({
     getAnycubicLanClient: vi.fn(),
 }))
 
+vi.mock('../../../../src/printers/bambu/bambu-tls.js', () => ({
+    resolveBambuSerialFromTls: vi.fn(),
+}))
+
+vi.mock('../../../../src/services/job-runner.js', () => ({
+    handleDirectPrintPayload: vi.fn(),
+}))
+
 import { getPrinterByHost } from '../../../../src/services/printer-manager.js'
 import {
     fetchMediaInfo,
@@ -49,6 +57,8 @@ import {
     uploadToK1Native,
 } from '../../../../src/services/file-service.js'
 import { startK1NativePrint } from '../../../../src/printers/creality/k1-native-connection.js'
+import { resolveBambuSerialFromTls } from '../../../../src/printers/bambu/bambu-tls.js'
+import { handleDirectPrintPayload } from '../../../../src/services/job-runner.js'
 import printRouter from '../../../../src/api/routes/print.js'
 
 describe('print routes', () => {
@@ -142,7 +152,7 @@ describe('print routes', () => {
             expect(mockWs.send).toHaveBeenCalled()
         })
 
-        it('should return 500 if WebSocket not connected for Creality', async () => {
+        it('should return 503 if WebSocket not connected for Creality', async () => {
             getPrinterByHost.mockReturnValue({ type: 'k1-klipper', host: '192.168.1.100', ws: null })
             fetchMediaInfo.mockResolvedValue({ name: 'test.gcode' })
             createTempFilePath.mockReturnValue('/tmp/test.gcode')
@@ -151,8 +161,66 @@ describe('print routes', () => {
 
             const response = await request(app).get('/print/gcode/media123/192.168.1.100')
 
-            expect(response.status).toBe(500)
+            expect(response.status).toBe(503)
             expect(response.text).toBe('WebSocket not connected to printer')
+        })
+    })
+
+    describe('POST /print/direct', () => {
+        it('should resolve Bambu serial from TLS port 8883 when printer.serial is empty and return resolvedSerial', async () => {
+            resolveBambuSerialFromTls.mockResolvedValue('0309DA3B2101076')
+            handleDirectPrintPayload.mockResolvedValue({
+                success: true,
+                remoteName: 'model.gcode.3mf',
+                started: true,
+                resolvedSerial: '0309DA3B2101076',
+            })
+
+            const response = await request(app)
+                .post('/print/direct')
+                .send({
+                    fileBase64: Buffer.from('test').toString('base64'),
+                    filename: 'model.3mf',
+                    printer: {
+                        type: 'a1 mini 0.4',
+                        host: '192.168.1.55',
+                        accessCode: '12345678',
+                        serial: '',
+                    },
+                })
+
+            expect(response.status).toBe(200)
+            expect(resolveBambuSerialFromTls).toHaveBeenCalledWith('192.168.1.55', { ports: [8883, 990, 6000] })
+            expect(handleDirectPrintPayload).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    printer: expect.objectContaining({
+                        host: '192.168.1.55',
+                        accessCode: '12345678',
+                        serial: '0309DA3B2101076',
+                    }),
+                }),
+            )
+            expect(response.body.resolvedSerial).toBe('0309DA3B2101076')
+        })
+
+        it('should return 400 when Bambu serial cannot be resolved from TLS', async () => {
+            resolveBambuSerialFromTls.mockResolvedValue(null)
+
+            const response = await request(app)
+                .post('/print/direct')
+                .send({
+                    fileBase64: Buffer.from('test').toString('base64'),
+                    filename: 'model.3mf',
+                    printer: {
+                        type: 'a1 mini 0.4',
+                        host: '192.168.1.55',
+                        accessCode: '12345678',
+                    },
+                })
+
+            expect(response.status).toBe(400)
+            expect(response.body.success).toBe(false)
+            expect(response.body.error).toContain('Could not resolve Bambu serial')
         })
     })
 })

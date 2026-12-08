@@ -178,14 +178,20 @@ function captureImageInternal(ipAddress, accessCode) {
         })
 
         socket.on('timeout', () => {
-            safeReject(new Error(`Timeout na conexão com ${ipAddress}:${PORT}`))
+            const err = new Error(`Timeout na conexão com ${ipAddress}:${PORT}`)
+            err.code = 'CAMERA_TIMEOUT'
+            safeReject(err)
         })
 
         socket.on('error', (err) => {
             if (err.code === 'ECONNREFUSED') {
-                safeReject(new Error(`Conexão recusada por ${ipAddress}:${PORT}`))
+                const wrapped = new Error(`Conexão recusada por ${ipAddress}:${PORT}`)
+                wrapped.code = 'ECONNREFUSED'
+                safeReject(wrapped)
             } else if (err.code === 'ENOTFOUND') {
-                safeReject(new Error(`Não foi possível resolver o endereço ${ipAddress}`))
+                const wrapped = new Error(`Não foi possível resolver o endereço ${ipAddress}`)
+                wrapped.code = 'ENOTFOUND'
+                safeReject(wrapped)
             } else {
                 safeReject(err)
             }
@@ -193,7 +199,13 @@ function captureImageInternal(ipAddress, accessCode) {
 
         socket.on('close', () => {
             if (!headerParsed) {
-                safeReject(new Error('Conexão rejeitada pela impressora. Verifique o código de acesso.'))
+                const err = new Error('Conexão rejeitada pela impressora. Verifique o código de acesso.')
+                err.code = 'CAMERA_CONNECTION_REJECTED'
+                safeReject(err)
+            } else if (!settled) {
+                const err = new Error('Conexão encerrada pela impressora antes de concluir o envio da imagem.')
+                err.code = 'CAMERA_CONNECTION_CLOSED'
+                safeReject(err)
             }
         })
     })

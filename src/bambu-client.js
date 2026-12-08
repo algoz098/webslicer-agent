@@ -33,12 +33,15 @@ function createBambuClient(config) {
     }
 
     // Aceitar A1, A1MINI e variações - normalizar para uppercase sem espaços
-    const normalizedType = config.deviceType?.toUpperCase().replace(/\s+/g, '').replace(/\./g, '') || '';
+    const normalizedType = config.deviceType?.toUpperCase().replace(/[^A-Z0-9]/g, '') || 'A1';
 
-    // Tipos válidos após normalização (todos em uppercase sem espaços)
-    const validNormalizedTypes = ['A1', 'A1MINI', 'A1MINI04', 'A104'];
+    // Tipos válidos após normalização (todos em uppercase alfanumérico)
+    const isValidType =
+        ['A1', 'A1MINI', 'A1MINI04', 'A104', 'BAMBU', 'BAMBULAB', 'BAMBULABLAN', 'P1S', 'P1P', 'X1C', 'X1E', 'H2D'].includes(normalizedType) ||
+        normalizedType.includes('A1') ||
+        normalizedType.includes('BAMBU');
 
-    if (!validNormalizedTypes.includes(normalizedType)) {
+    if (!isValidType) {
         throw new Error(`Tipo de dispositivo inválido: ${config.deviceType}. Deve ser A1 ou A1MINI`);
     }
 
@@ -89,6 +92,8 @@ function createBambuClient(config) {
         ams: {
             data: []
         },
+        amsRaw: null,
+        vtTray: null,
         externalSpool: [],
         hms: {
             errors: [],
@@ -151,7 +156,7 @@ function createBambuClient(config) {
                 port: 8883,
                 protocol: 'mqtts',
                 username: 'bblp',
-                password: config.accessCode.toUpperCase(),
+                password: config.accessCode,
                 clientId: `bambu_monitor_${Date.now()}`,
                 keepalive: 60,
                 connectTimeout: 10000,
@@ -159,7 +164,7 @@ function createBambuClient(config) {
                 clean: true
             };
 
-            mqttClient = mqtt.connect(options);
+            mqttClient = mqtt.connect(`mqtts://${config.host}:8883`, options);
 
             return new Promise((resolve, reject) => {
                 let resolved = false;
@@ -199,7 +204,7 @@ function createBambuClient(config) {
                             
                             // Enviar comandos iniciais
                             publishCommand({ info: { sequence_id: "1", command: "get_version" } });
-                            publishCommand({ pushing: { sequence_id: "1", command: "pushall" } });
+                            publishCommand({ pushing: { sequence_id: "0", command: "pushall" } });
 
                             startKeepAlive();
                             resolved = true;
@@ -246,6 +251,9 @@ function createBambuClient(config) {
                         clearInterval(keepAliveInterval);
                         keepAliveInterval = null;
                     }
+                    if (resolved && updateCallback) {
+                        updateCallback('disconnected');
+                    }
                     // console.log('🔌 Desconectado do MQTT');
                 });
             });
@@ -289,7 +297,7 @@ function createBambuClient(config) {
     async function refresh() {
         if (connected) {
             try {
-                const command = { pushing: { sequence_id: "1", command: "pushall" } };
+                const command = { pushing: { sequence_id: "0", command: "pushall" } };
                 publishCommand(command);
                 // console.log('🔄 Comando de refresh enviado');
             } catch (error) {
@@ -336,10 +344,11 @@ function createBambuClient(config) {
             }
 
             // Atualizar temperaturas
-            deviceData.temperature.nozzleTemp = data?.print?.nozzle_temper || deviceData.temperature.nozzleTemp;
-            deviceData.temperature.nozzleTargetTemp = data?.print?.nozzle_target_temper || deviceData.temperature.nozzleTargetTemp;
-            deviceData.temperature.bedTemp = data?.print?.bed_temper || deviceData.temperature.bedTemp;
-            deviceData.temperature.bedTargetTemp = data?.print?.bed_target_temper || deviceData.temperature.bedTargetTemp;
+            if (data?.print?.nozzle_temper !== undefined) deviceData.temperature.nozzleTemp = data.print.nozzle_temper;
+            if (data?.print?.nozzle_target_temper !== undefined) deviceData.temperature.nozzleTargetTemp = data.print.nozzle_target_temper;
+            if (data?.print?.bed_temper !== undefined) deviceData.temperature.bedTemp = data.print.bed_temper;
+            if (data?.print?.bed_target_temper !== undefined) deviceData.temperature.bedTargetTemp = data.print.bed_target_temper;
+            if (data?.print?.chamber_temper !== undefined) deviceData.temperature.chamberTemp = data.print.chamber_temper;
 
             // Atualizar dados de impressão
             if (data.print) {
@@ -384,11 +393,16 @@ function createBambuClient(config) {
             // AMS regular: data.print.ams.ams é um array de unidades AMS
             // AMS Lite: mesma estrutura
             if (data.print?.ams) {
-                // Log para debug - remover após resolver
-                console.log('> [BAMBU AMS DEBUG] ams:', JSON.stringify(data.print.ams, null, 2));
+                deviceData.amsRaw = {
+                    ...(deviceData.amsRaw || {}),
+                    ...data.print.ams,
+                    ams: Array.isArray(data.print.ams.ams)
+                        ? data.print.ams.ams
+                        : (deviceData.amsRaw?.ams || deviceData.ams.data || []),
+                };
 
-                if (data.print.ams.ams) {
-                    deviceData.ams.data = data.print.ams.ams || [];
+                if (Array.isArray(data.print.ams.ams)) {
+                    deviceData.ams.data = data.print.ams.ams;
                 }
 
                 // Capturar tray_now (indica qual tray está ativo)
@@ -402,7 +416,11 @@ function createBambuClient(config) {
             // vt_tray é o spool externo usado quando não há AMS ou para filamento manual
             // Os dados vêm dentro de data.print.vt_tray
             if (data.print?.vt_tray) {
-                deviceData.externalSpool = [data.print.vt_tray];
+                deviceData.vtTray = {
+                    ...(deviceData.vtTray || {}),
+                    ...data.print.vt_tray,
+                };
+                deviceData.externalSpool = [deviceData.vtTray];
             }
 
             // Atualizar erros HMS
@@ -460,6 +478,8 @@ function createBambuClient(config) {
                 description: getStageDescription()
             },
             ams: { ...deviceData.ams },
+            amsRaw: deviceData.amsRaw ? { ...deviceData.amsRaw } : null,
+            vtTray: deviceData.vtTray ? { ...deviceData.vtTray } : null,
             externalSpool: [...deviceData.externalSpool],
             hms: { ...deviceData.hms },
             printError: { ...deviceData.printError },

@@ -130,6 +130,38 @@ describe('createSnapshotCache', () => {
 
             expect(console.error).toHaveBeenCalled()
         })
+
+        it('should immediately evict stale cached snapshot and store error details on failure', () => {
+            cache.recordSuccess(testHost, Buffer.from('stale-image'), testPrinterName)
+            expect(cache.get(testHost)).not.toBeNull()
+
+            const err = new Error('Camera connection timed out')
+            err.code = 'CAMERA_TIMEOUT'
+            cache.recordFailure(testHost, testPrinterName, err)
+
+            expect(cache.get(testHost)).toBeNull()
+            const errorInfo = cache.getErrorInfo(testHost)
+            expect(errorInfo.lastError).toBe('Camera connection timed out')
+            expect(errorInfo.lastErrorCode).toBe('CAMERA_TIMEOUT')
+
+            const status = cache.getStatus(testHost)
+            expect(status.hasSnapshot).toBe(false)
+            expect(status.lastErrorCode).toBe('CAMERA_TIMEOUT')
+        })
+    })
+
+    describe('invalidate', () => {
+        it('should clear cached image and record disconnect reason without triggering cooldown', () => {
+            cache.recordSuccess(testHost, Buffer.from('old-frame'), testPrinterName)
+            cache.invalidate(testHost, 'Printer MQTT connection lost', 'PRINTER_DISCONNECTED')
+
+            expect(cache.get(testHost)).toBeNull()
+            expect(cache.canCapture(testHost, testPrinterName)).toBe(true)
+            const status = cache.getStatus(testHost)
+            expect(status.hasSnapshot).toBe(false)
+            expect(status.lastError).toBe('Printer MQTT connection lost')
+            expect(status.lastErrorCode).toBe('PRINTER_DISCONNECTED')
+        })
     })
 
     describe('get', () => {

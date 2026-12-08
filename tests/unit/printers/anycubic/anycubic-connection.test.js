@@ -106,6 +106,7 @@ describe('Anycubic LAN Connection', () => {
                 password: 'testpass',
                 deviceId: 'abc123',
                 modeId: '20026',
+                name: 'Test Printer',
             })
             expect(mockLanClient.connect).toHaveBeenCalled()
             expect(printer.lanEnabled).toBe(true)

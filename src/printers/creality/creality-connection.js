@@ -5,9 +5,11 @@
 import WebSocket from 'ws'
 import axios from 'axios'
 import { createReconnectManager } from '../../utils/reconnect-manager.js'
-import { startK2SnapshotCapture, stopSnapshotCapture } from './creality-snapshot.js'
+import { startK2SnapshotCapture, stopSnapshotCapture, invalidateK2Snapshot } from './creality-snapshot.js'
+import { connectCrealityNativeFallback, fetchCrealityVideoConfig, applyCrealityVideoMetadata } from './k1-native-connection.js'
 import { TIMEOUTS } from '../../config/constants.js'
 import { addPrinterMessage, MESSAGE_TYPES, MESSAGE_SEVERITY } from '../../services/printer-messages.js'
+import { publishCameraError, isSocketConnected } from '../../services/backend-socket.js'
 
 /**
  * Busca estado inicial da impressora via HTTP
@@ -707,39 +709,44 @@ export async function connectToCrealityPrinter(printer) {
         printer.ws = null
     }
 
-    // Obter token de acesso
-    const tokenUrl = `http://${printer.host}:7125/access/oneshot_token`
-    let token
-    try {
-        const tokenResponse = await axios.get(tokenUrl)
-        token = tokenResponse.data.result
-    } catch (error) {
-        addPrinterMessage(printer, {
-            type: MESSAGE_TYPES.ERROR,
-            severity: MESSAGE_SEVERITY.HIGH,
-            message: `Failed to get authentication token: ${error.message}`,
-            source: 'connection',
-            details: { url: tokenUrl },
-        })
-        throw new Error(`Failed to get oneshot token from ${printer.host}: ${error.message}`)
-    }
+    const moonrakerPort = printer.port || 7125
+    const tokenUrl = `http://${printer.host}:${moonrakerPort}/access/oneshot_token`
+    let token = null
+    let data = null
 
-    // Salvar token para metadata fetches posteriores
-    printer._oneshotToken = token
-
-    let data
     try {
+        const tokenResponse = await axios.get(tokenUrl, { timeout: TIMEOUTS.HTTP_REQUEST_MS })
+        token = tokenResponse.data?.result
+        printer._oneshotToken = token
         data = await fetchInitialState(printer.host, token)
-    } catch (error) {
-        addPrinterMessage(printer, {
-            type: MESSAGE_TYPES.ERROR,
-            severity: MESSAGE_SEVERITY.HIGH,
-            message: `Failed to query printer state: ${error.message}`,
-            source: 'connection',
-        })
-        throw new Error(`Failed to query printer objects from ${printer.host}: ${error.message}`)
+    } catch (moonrakerError) {
+        console.warn(`> [Creality] Moonraker unavailable on ${printer.host}:${moonrakerPort} (${moonrakerError.message}), trying Creality native WS :9999...`)
+        try {
+            const snapshotType = printer.type === 'k2' || /k2/i.test(`${printer.name || ''} ${printer.model || ''}`) ? 'k2' : 'k1'
+            return await connectCrealityNativeFallback(printer, {
+                snapshotType,
+                defaultIdleStatus: 'IDLE',
+                connectFn: () => connectToCrealityPrinter(printer),
+            })
+        } catch (nativeError) {
+            if (printer.state) printer.state.online = false
+            printer._disconnectedAt = Date.now()
+            printer._disconnectReason = `Failed to connect to Creality printer: ${moonrakerError.message}`
+            invalidateK2Snapshot(printer.host, printer._disconnectReason, 'PRINTER_DISCONNECTED')
+            addPrinterMessage(printer, {
+                type: MESSAGE_TYPES.ERROR,
+                severity: MESSAGE_SEVERITY.HIGH,
+                message: `Failed to connect to Creality printer: ${moonrakerError.message} / ${nativeError.message}`,
+                source: 'connection',
+            })
+            printer.reconnectManager.scheduleReconnect()
+            throw new Error(`Failed to connect to ${printer.host}: ${moonrakerError.message}`)
+        }
     }
 
+    printer._transportMode = 'moonraker-ws'
+    printer._disconnectedAt = null
+    printer._disconnectReason = null
     processInitialState(printer, data)
 
     // Se ja estiver imprimindo, buscar metadata do arquivo atual
@@ -758,9 +765,32 @@ export async function connectToCrealityPrinter(printer) {
         ws.on('open', () => {
             console.log(`Connected to Creality printer at ${printer.host}`)
             printer.reconnectManager.resetAttempts()
+            printer._disconnectedAt = null
+            printer._disconnectReason = null
 
             if (printer.type === 'k2') {
-                startK2SnapshotCapture(printer)
+                const syncAndStartCamera = async () => {
+                    try {
+                        const videoCfg = await fetchCrealityVideoConfig(printer.host, {
+                            timeoutMs: 2500,
+                            secureConnection: printer.secureConnection,
+                            wssPort: printer.wssPort,
+                            videoPort: printer.videoPort,
+                        })
+                        applyCrealityVideoMetadata(printer, videoCfg)
+                    } catch {
+                        // Fallback para sinalizacao HTTP :8000 caso /info ou WS nativo nao respondam
+                    }
+                    printer._refreshVideoConfig = async () => {
+                        const refreshed = await fetchCrealityVideoConfig(printer.host, { timeoutMs: 2500 })
+                        applyCrealityVideoMetadata(printer, refreshed)
+                        return refreshed
+                    }
+                    if (printer.state?.online !== false) {
+                        startK2SnapshotCapture(printer)
+                    }
+                }
+                syncAndStartCamera()
             }
 
             ws.send(JSON.stringify(getSubscriptionPayload()))
@@ -793,6 +823,12 @@ export async function connectToCrealityPrinter(printer) {
 
         ws.on('error', (error) => {
             console.error(`WebSocket error for ${printer.name}:`, error)
+            if (printer.state) {
+                printer.state.online = false
+            }
+            printer._disconnectedAt = Date.now()
+            printer._disconnectReason = `WebSocket connection error: ${error.message}`
+            invalidateK2Snapshot(printer.host, printer._disconnectReason, 'PRINTER_DISCONNECTED')
             addPrinterMessage(printer, {
                 type: MESSAGE_TYPES.ERROR,
                 severity: MESSAGE_SEVERITY.HIGH,
@@ -807,6 +843,18 @@ export async function connectToCrealityPrinter(printer) {
             console.log(`Disconnected from ${printer.name}`)
             if (printer.state) {
                 printer.state.online = false
+            }
+            printer._disconnectedAt = Date.now()
+            printer._disconnectReason = 'Printer WebSocket disconnected'
+            stopSnapshotCapture(printer)
+            invalidateK2Snapshot(printer.host, printer._disconnectReason, 'PRINTER_DISCONNECTED')
+            if (isSocketConnected()) {
+                publishCameraError(printer.host, {
+                    printerName: printer.name,
+                    code: 'PRINTER_DISCONNECTED',
+                    message: printer._disconnectReason,
+                    printerOnline: false,
+                }).catch(() => {})
             }
             printer.reconnectManager.scheduleReconnect()
         })

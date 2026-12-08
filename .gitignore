@@ -1,1 +1,13 @@
-node_modulesghidra_project/
+node_modules/
+ghidra_project/
+output.log
+dist/
+build/
+.DS_Store
+*.dmg
+*.AppImage
+*.deb
+*.exe
+*.zip
+*.tar.gz
+

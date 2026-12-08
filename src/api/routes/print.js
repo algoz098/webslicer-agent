@@ -4,6 +4,9 @@
 
 import { Router } from 'express'
 import { BambuPrinter } from 'bambu-js'
+import { sendAndPrintBambu } from '../../printers/bambu/bambu-print.js'
+import { resolveBambuSerialFromTls } from '../../printers/bambu/bambu-tls.js'
+import { handleDirectPrintPayload } from '../../services/job-runner.js'
 import { getPrinterByHost } from '../../services/printer-manager.js'
 import { isBambuPrinter, isK1NativePrinter, isCrealityKlipperPrinter, isAnycubicLanPrinter } from '../../config/constants.js'
 import {
@@ -171,27 +174,47 @@ async function handleAnycubicLanPrint(printer, mediaInfo, tempFilePath, res) {
 /**
  * Processa impressao em impressora Bambu
  */
-async function handleBambuPrint(printer, mediaInfo, tempFilePath, res) {
-    const connection = new BambuPrinter(printer.host, printer.serial, printer.accessCode)
-
+/**
+ * POST /print/direct - Recebe arquivo/URL e config de impressora direto do WebSlicer (127.0.0.1)
+ */
+router.post('/direct', async (req, res) => {
     try {
-        await connection.connect()
+        const payload = req.body ? { ...req.body } : {}
+        const printer = payload.printer ? { ...payload.printer } : null
+        let resolvedSerial = null
 
-        await connection?.manipulateFiles(async (context) => {
-            await context.sendFile(tempFilePath, mediaInfo.name)
-            console.log(`Arquivo .3mf enviado com sucesso: ${tempFilePath}`)
+        if (printer && isBambuPrinter(printer.type) && printer.host) {
+            const existingSerial = String(printer.serial || '').trim()
+            const accessCode = printer.accessCode || printer.access_code
+            if (!existingSerial && accessCode) {
+                resolvedSerial = await resolveBambuSerialFromTls(printer.host, { ports: [8883, 990, 6000] })
+                if (!resolvedSerial) {
+                    throw new Error(`Could not resolve Bambu serial from TLS certificate at ${printer.host}:8883`)
+                }
+                printer.serial = resolvedSerial
+                payload.printer = printer
+            }
+        }
+
+        const result = await handleDirectPrintPayload(payload)
+        return res.status(200).send({
+            ...result,
+            ...(resolvedSerial ? { resolvedSerial } : {}),
         })
+    } catch (error) {
+        console.error('Error in POST /print/direct:', error)
+        return res.status(400).send({ success: false, error: error?.message || 'Print failed' })
+    }
+})
 
-        res.status(200).send({ success: true, message: 'print file sent' })
+async function handleBambuPrint(printer, mediaInfo, tempFilePath, res) {
+    try {
+        const result = await sendAndPrintBambu(printer, tempFilePath, mediaInfo.name, { startPrint: true })
+        res.status(200).send({ success: true, message: 'print file sent', ...result })
     } catch (error) {
         console.error('Error starting print:', error)
         res.status(500).send('Error starting print')
     } finally {
-        try {
-            await connection?.disconnect()
-        } catch (disconnectError) {
-            console.error('Error disconnecting from printer:', disconnectError)
-        }
         deleteTempFile(tempFilePath)
     }
 }

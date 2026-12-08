@@ -1,20 +1,34 @@
 /**
  * Servico de comunicacao com API remota
- * Gerencia autenticacao e chamadas HTTP
+ * Gerencia autenticacao (Agent Key, Legacy System User) e chamadas HTTP
  */
 
 import axios from 'axios'
-import { API_CONFIG, TIMEOUTS } from '../config/constants.js'
+import { API_CONFIG, TIMEOUTS, applyRuntimeAgentCredentials } from '../config/constants.js'
+import { readAgentConfig } from './agent-config.js'
 
 let remoteToken = ''
+
+export function isAgentMode() {
+    return Boolean(API_CONFIG.AGENT_KEY)
+}
+
+export function resetRemoteToken(nextToken = '') {
+    remoteToken = nextToken || ''
+}
 
 /**
  * Autentica com a API remota
  * @returns {Promise<void>}
  */
 async function authenticateRemote() {
+    if (API_CONFIG.AGENT_KEY) {
+        remoteToken = API_CONFIG.AGENT_KEY
+        return
+    }
+
     if (!API_CONFIG.PASSWORD) {
-        throw new Error('PASSWORD environment variable is required for remote API authentication')
+        throw new Error('WEBSLICER_AGENT_KEY (or ARCODE_AGENT_KEY) or PASSWORD environment variable is required for remote API authentication')
     }
 
     try {
@@ -36,12 +50,6 @@ async function authenticateRemote() {
 
 /**
  * Faz uma chamada para a API remota
- * @param {string} method - Metodo HTTP
- * @param {string} service - Endpoint do servico
- * @param {Object} params - Query params
- * @param {Object} data - Body da requisicao
- * @param {boolean} isRetry - Se e uma tentativa de retry
- * @returns {Promise<Object>}
  */
 export async function remoteApi(method, service, params, data, isRetry = false) {
     if (!remoteToken) {
@@ -60,8 +68,7 @@ export async function remoteApi(method, service, params, data, isRetry = false) 
         })
         return response.data
     } catch (error) {
-        // Se receber 401 (token expirado) e nao for retry, renovar token e tentar novamente
-        if (error.response?.status === 401 && !isRetry) {
+        if (error.response?.status === 401 && !isRetry && !API_CONFIG.AGENT_KEY) {
             console.log('> Token expired, refreshing...')
             remoteToken = ''
             await authenticateRemote()
@@ -83,16 +90,31 @@ export async function getRemoteToken() {
 }
 
 /**
+ * Normaliza registro de impressora (compatibilidade legacy _id/accessCode e novo id/access_code)
+ */
+export function normalizePrinterRecord(raw) {
+    if (!raw) return raw
+    return {
+        ...raw,
+        id: raw.id ?? raw._id,
+        _id: raw._id ?? raw.id,
+        accessCode: raw.accessCode ?? raw.access_code ?? null,
+        apiKey: raw.apiKey ?? raw.api_key ?? null,
+    }
+}
+
+/**
  * Busca dados das impressoras
  * @returns {Promise<Array>}
  */
 export async function fetchPrintersData() {
     try {
-        const { data } = await remoteApi('GET', 'printers', { $limit: 50 })
-        if (!data || !Array.isArray(data)) {
+        const res = await remoteApi('GET', 'printers', { $limit: 50 })
+        const list = Array.isArray(res) ? res : res?.data
+        if (!list || !Array.isArray(list)) {
             throw new Error('Invalid printers data received')
         }
-        return data
+        return list.map(normalizePrinterRecord)
     } catch (error) {
         console.error('> Erro ao buscar info de impressoras:', error.message)
         throw error
@@ -100,29 +122,30 @@ export async function fetchPrintersData() {
 }
 
 /**
- * Busca uma configuracao especifica
- * @param {string} name - Nome da configuracao
- * @returns {Promise<string>}
+ * Busca o registro do proprio agente autenticado via ARCODE_AGENT_KEY
  */
+export async function fetchMyAgent() {
+    const res = await remoteApi('GET', 'printer-agents', { $limit: 1 })
+    const list = Array.isArray(res) ? res : res?.data
+    return Array.isArray(list) ? list[0] ?? null : null
+}
+
 async function fetchSetting(name) {
-    const { data } = await remoteApi('GET', 'settings', {
+    const res = await remoteApi('GET', 'settings', {
         $limit: 1,
         name,
         type: 'system',
     })
-    if (!data || !Array.isArray(data) || data.length === 0) {
+    const list = Array.isArray(res) ? res : res?.data
+    if (!list || !Array.isArray(list) || list.length === 0) {
         throw new Error(`Setting ${name} not found`)
     }
-    if (!data[0].value) {
+    if (!list[0].value) {
         throw new Error(`Not possible to get ${name}`)
     }
-    return data[0].value
+    return list[0].value
 }
 
-/**
- * Busca o token do sistema
- * @returns {Promise<string>}
- */
 export async function fetchToken() {
     try {
         return await fetchSetting('remotePrinterSystemToken')
@@ -132,10 +155,6 @@ export async function fetchToken() {
     }
 }
 
-/**
- * Busca a porta do sistema
- * @returns {Promise<string>}
- */
 export async function fetchPort() {
     try {
         return await fetchSetting('remotePrinterSystemPort')
@@ -145,10 +164,6 @@ export async function fetchPort() {
     }
 }
 
-/**
- * Busca a URL do slicer
- * @returns {Promise<string>}
- */
 export async function fetchSlicerUrl() {
     try {
         return await fetchSetting('remotePrinterSystemSlicerUrl')
@@ -160,10 +175,48 @@ export async function fetchSlicerUrl() {
 
 /**
  * Carrega toda a configuracao do sistema
- * @returns {Promise<Object>}
  */
 export async function loadConfiguration() {
-    console.log('> requesting configuration...')
+    if (!process.env.WEBSLICER_AGENT_KEY && !process.env.ARCODE_AGENT_KEY && !process.env.PASSWORD && process.env.LOCAL_ONLY !== 'true') {
+        const saved = readAgentConfig()
+        if (saved?.agentKey) {
+            applyRuntimeAgentCredentials({
+                apiUrl: process.env.WEBSLICER_API_URL || process.env.ARCODE_API_URL || saved.apiUrl || 'https://slicer.arcode.online',
+                webslicerUrl: process.env.WEBSLICER_URL || process.env.ARCODE_WEBSLICER_URL || saved.webslicerUrl || 'https://slicer.arcode.online',
+                agentKey: saved.agentKey,
+            })
+            resetRemoteToken(saved.agentKey)
+        }
+    }
+    if (API_CONFIG.LOCAL_ONLY) {
+        console.log('> Starting in standalone LOCAL_ONLY mode (no remote backend connection)')
+        return {
+            mode: 'local',
+            printers: [],
+            token: process.env.LOCAL_TOKEN || '',
+            port: API_CONFIG.DEFAULT_PORT,
+            slicerUrl: process.env.SLICER_URL || '',
+            agent: null,
+        }
+    }
+
+    if (API_CONFIG.AGENT_KEY) {
+        console.log(`> Connecting in Agent mode to ${API_CONFIG.HOST}...`)
+        const [printers, agent] = await Promise.all([
+            fetchPrintersData(),
+            fetchMyAgent().catch(() => null),
+        ])
+        return {
+            mode: 'agent',
+            printers,
+            token: API_CONFIG.AGENT_KEY,
+            port: API_CONFIG.DEFAULT_PORT,
+            slicerUrl: process.env.SLICER_URL || '',
+            agent,
+        }
+    }
+
+    console.log('> requesting legacy configuration...')
     const [printers, token, port, slicerUrl] = await Promise.all([
         fetchPrintersData(),
         fetchToken(),
@@ -171,6 +224,5 @@ export async function loadConfiguration() {
         fetchSlicerUrl(),
     ])
     console.log('> configuration received')
-    return { printers, token, port, slicerUrl }
+    return { mode: 'legacy', printers, token, port, slicerUrl, agent: null }
 }
-

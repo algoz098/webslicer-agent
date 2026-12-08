@@ -13,6 +13,7 @@ import { SNAPSHOT } from '../config/constants.js'
 export function createSnapshotCache(name) {
     const cache = new Map()
     const failures = new Map()
+    const errors = new Map()
 
     /**
      * Inicializa controle de falhas para um host
@@ -82,6 +83,7 @@ export function createSnapshotCache(name) {
             timestamp: Date.now(),
             printerName,
         })
+        errors.delete(host)
 
         const failureInfo = failures.get(host)
         if (failureInfo) {
@@ -92,7 +94,7 @@ export function createSnapshotCache(name) {
     }
 
     /**
-     * Registra falha na captura
+     * Registra falha na captura e descarta imagem antiga do cache
      * @param {string} host - IP da impressora
      * @param {string} printerName - Nome da impressora
      * @param {Error} error - Erro ocorrido
@@ -100,15 +102,24 @@ export function createSnapshotCache(name) {
     function recordFailure(host, printerName, error) {
         initFailureTracking(host)
         const failureInfo = failures.get(host)
+        const now = Date.now()
+
+        // Nao disponibilizar imagem antiga apos falha na captura
+        cache.delete(host)
+        errors.set(host, {
+            lastError: error?.message || String(error || 'Snapshot capture failed'),
+            lastErrorCode: error?.code || 'CAMERA_CAPTURE_FAILED',
+            failedAt: now,
+        })
 
         failureInfo.count++
-        failureInfo.lastFailTime = Date.now()
+        failureInfo.lastFailTime = now
 
         if (failureInfo.count <= SNAPSHOT.MAX_CONSECUTIVE_FAILURES) {
             console.error(
                 `[${name}] Error capturing snapshot for ${printerName} ` +
                 `(${failureInfo.count}/${SNAPSHOT.MAX_CONSECUTIVE_FAILURES}):`,
-                error.message
+                error?.message || String(error)
             )
         }
 
@@ -119,6 +130,32 @@ export function createSnapshotCache(name) {
                 `Pausando por ${SNAPSHOT.COOLDOWN_PERIOD_MINUTES} minutos.`
             )
         }
+    }
+
+    /**
+     * Invalida o snapshot em cache (ex: impressora desconectou) e registra motivo
+     * @param {string} host - IP da impressora
+     * @param {string} [reason='Printer disconnected'] - Motivo da invalidacao
+     * @param {string} [code='PRINTER_DISCONNECTED'] - Codigo da falha
+     */
+    function invalidate(host, reason = 'Printer disconnected', code = 'PRINTER_DISCONNECTED') {
+        if (!host) return
+        cache.delete(host)
+        errors.set(host, {
+            lastError: reason,
+            lastErrorCode: code,
+            failedAt: Date.now(),
+        })
+    }
+
+    /**
+     * Remove snapshot e historico de erro do cache para o host
+     * @param {string} host - IP da impressora
+     */
+    function clear(host) {
+        if (!host) return
+        cache.delete(host)
+        errors.delete(host)
     }
 
     /**
@@ -140,12 +177,46 @@ export function createSnapshotCache(name) {
         return failures.get(host)
     }
 
+    /**
+     * Obtem detalhes do ultimo erro registrado
+     * @param {string} host - IP da impressora
+     * @returns {Object|null}
+     */
+    function getErrorInfo(host) {
+        return errors.get(host) || null
+    }
+
+    /**
+     * Obtem status consolidado da camera/snapshot para o host
+     * @param {string} host - IP da impressora
+     * @returns {Object}
+     */
+    function getStatus(host) {
+        initFailureTracking(host)
+        const failureInfo = failures.get(host)
+        const errorInfo = errors.get(host) || null
+        return {
+            hasSnapshot: cache.has(host),
+            lastError: errorInfo?.lastError || null,
+            lastErrorCode: errorInfo?.lastErrorCode || null,
+            failedAt: errorInfo?.failedAt || null,
+            failureCount: failureInfo.count,
+            isInCooldown: failureInfo.isInCooldown,
+            lastFailTime: failureInfo.lastFailTime,
+            lastSuccessTime: failureInfo.lastSuccessTime,
+        }
+    }
+
     return {
         canCapture,
         recordSuccess,
         recordFailure,
+        invalidate,
+        clear,
         get,
         getFailureInfo,
+        getErrorInfo,
+        getStatus,
     }
 }
 

@@ -9,7 +9,7 @@ import path from 'path'
 import os from 'os'
 import FormData from 'form-data'
 import { API_CONFIG, TIMEOUTS } from '../config/constants.js'
-import { getRemoteToken, remoteApi } from './remote-api.js'
+import { getRemoteToken, isAgentMode, remoteApi } from './remote-api.js'
 
 /**
  * Busca informacoes de uma media
@@ -40,7 +40,9 @@ export function createTempFilePath(mediaId, fileName) {
  * @returns {Promise<void>}
  */
 export async function downloadMedia(mediaId, tempFilePath) {
-    const mediaUrl = `${API_CONFIG.HOST}/medias/consume/${mediaId}`
+    const mediaUrl = isAgentMode()
+        ? `${API_CONFIG.HOST}/uploads/${mediaId}`
+        : `${API_CONFIG.HOST}/medias/consume/${mediaId}`
     const token = await getRemoteToken()
 
     console.log('> downloading media from:', mediaUrl)
@@ -200,3 +202,71 @@ export async function uploadToK1Native(printerHost, filePath, fileName) {
     return response.data
 }
 
+
+
+/**
+ * Faz download de uma URL arbitraria (ex: /uploads/:id) com token opcional
+ */
+export async function downloadFromUrl(url, authToken, tempFilePath) {
+    const response = await axios({
+        method: 'GET',
+        url,
+        responseType: 'stream',
+        timeout: TIMEOUTS.DOWNLOAD_MS,
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+    })
+
+    const writer = fs.createWriteStream(tempFilePath)
+    response.data.pipe(writer)
+
+    await new Promise((resolve, reject) => {
+        const downloadTimeout = setTimeout(() => {
+            writer.close()
+            reject(new Error('Download timeout exceeded'))
+        }, TIMEOUTS.DOWNLOAD_MS)
+        response.data.on('error', (err) => { clearTimeout(downloadTimeout); reject(err) })
+        writer.on('finish', () => { clearTimeout(downloadTimeout); resolve() })
+        writer.on('error', (err) => { clearTimeout(downloadTimeout); reject(err) })
+    })
+}
+
+/**
+ * Faz upload de G-code para Moonraker (Klipper/Mainsail/Fluidd) e opcionalmente inicia impressao
+ */
+export async function uploadToMoonraker(printerHost, port, apiKey, filePath, fileName, startPrint = true) {
+    const baseUrl = `http://${printerHost}:${port || 7125}`
+    const fileBuffer = fs.readFileSync(filePath)
+    const formData = new FormData()
+    formData.append('file', fileBuffer, { filename: fileName })
+    formData.append('print', startPrint ? 'true' : 'false')
+
+    const headers = { ...formData.getHeaders() }
+    if (apiKey) headers['X-Api-Key'] = apiKey
+
+    const response = await axios.post(`${baseUrl}/server/files/upload`, formData, {
+        headers,
+        timeout: TIMEOUTS.UPLOAD_MS,
+    })
+    return response.data
+}
+
+/**
+ * Faz upload de G-code para OctoPrint e opcionalmente inicia impressao
+ */
+export async function uploadToOctoprint(printerHost, port, apiKey, filePath, fileName, startPrint = true) {
+    const baseUrl = `http://${printerHost}:${port || 5000}`
+    const fileBuffer = fs.readFileSync(filePath)
+    const formData = new FormData()
+    formData.append('file', fileBuffer, { filename: fileName })
+    formData.append('select', 'true')
+    formData.append('print', startPrint ? 'true' : 'false')
+
+    const headers = { ...formData.getHeaders() }
+    if (apiKey) headers['X-Api-Key'] = apiKey
+
+    const response = await axios.post(`${baseUrl}/api/files/local`, formData, {
+        headers,
+        timeout: TIMEOUTS.UPLOAD_MS,
+    })
+    return response.data
+}
