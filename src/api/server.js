@@ -10,6 +10,13 @@ import { createSliceRouter } from './routes/slice.js'
 import { createMonitorRouter } from './routes/monitor.js'
 import { handleOAuthCallback, startBrowserOAuthLogin } from '../services/oauth-login.js'
 import { readAgentConfig } from '../services/agent-config.js'
+import {
+    AGENT_VERSION,
+    DEFAULT_WEBSLICER_URL,
+    getDefaultApiUrl,
+    getDefaultWebslicerUrl,
+    resolveServerUrl,
+} from '../config/constants.js'
 
 function isLoopbackIp(ip) {
     return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1'
@@ -91,7 +98,7 @@ export function createServer(config) {
         res.send({
             status: 'ok',
             service: 'webslicer-agent',
-            version: '2.0.0',
+            version: AGENT_VERSION,
             mode: currentMode,
             authenticated: Boolean(currentToken && currentMode === 'agent'),
             userEmail: saved?.userEmail || null,
@@ -116,8 +123,8 @@ export function createServer(config) {
         }
         const session = startBrowserOAuthLogin({
             port,
-            apiUrl: req.body?.apiUrl,
-            webslicerUrl: req.body?.webslicerUrl,
+            apiUrl: resolveServerUrl(req.body?.apiUrl, getDefaultApiUrl()),
+            webslicerUrl: resolveServerUrl(req.body?.webslicerUrl, getDefaultWebslicerUrl()),
             agentName: req.body?.agentName,
             openBrowser: req.body?.openBrowser !== false,
         })
@@ -144,7 +151,9 @@ export function createServer(config) {
                 port,
                 onAuthorized: onOAuthAuthorized,
             })
-            const returnUrl = saved.webslicerUrl ? `${String(saved.webslicerUrl).replace(/\/+$/, '')}/#/printers` : ''
+            const returnUrl = saved.webslicerUrl
+                ? `${resolveServerUrl(saved.webslicerUrl, DEFAULT_WEBSLICER_URL).replace(/\/+$/, '')}/#/printers`
+                : ''
             res.status(200).type('html').send(
                 renderOAuthHtml({
                     success: true,

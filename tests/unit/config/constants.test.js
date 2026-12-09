@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterEach } from 'vitest'
+import { readFileSync } from 'node:fs'
 import {
     isBambuPrinter,
     isCrealityKlipperPrinter,
@@ -10,7 +11,17 @@ import {
     TIMEOUTS,
     SYNC,
     CONCURRENCY,
+    AGENT_VERSION,
+    DEFAULT_API_URL,
+    DEFAULT_WEBSLICER_URL,
+    applyRuntimeAgentCredentials,
+    getDefaultApiUrl,
+    getDefaultWebslicerUrl,
+    isLoopbackUrl,
+    resolveServerUrl,
 } from '../../../src/config/constants.js'
+
+const packageJson = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'))
 
 describe('Printer Type Functions', () => {
     describe('isBambuPrinter', () => {
@@ -145,6 +156,101 @@ describe('Configuration Constants', () => {
         it('should have concurrency limits defined', () => {
             expect(CONCURRENCY.MAX_CAMERA_CAPTURES).toBeGreaterThan(0)
             expect(CONCURRENCY.MAX_TLS_CONNECTIONS).toBeGreaterThan(0)
+        })
+    })
+})
+
+describe('Server URL resolution', () => {
+    afterEach(() => {
+        delete process.env.WEBSLICER_ALLOW_LOCAL
+    })
+
+    describe('isLoopbackUrl', () => {
+        it('should detect loopback hosts', () => {
+            expect(isLoopbackUrl('http://localhost:3032')).toBe(true)
+            expect(isLoopbackUrl('http://127.0.0.1:9000')).toBe(true)
+            expect(isLoopbackUrl('http://[::1]:9000')).toBe(true)
+            expect(isLoopbackUrl('http://0.0.0.0:31337')).toBe(true)
+            expect(isLoopbackUrl('localhost:3032')).toBe(true)
+        })
+
+        it('should not detect production hosts', () => {
+            expect(isLoopbackUrl('https://slicer.arcode.online')).toBe(false)
+            expect(isLoopbackUrl('https://webslicer.arcode.online')).toBe(false)
+            expect(isLoopbackUrl('')).toBe(false)
+            expect(isLoopbackUrl(null)).toBe(false)
+        })
+    })
+
+    describe('resolveServerUrl', () => {
+        it('should return the fallback for loopback URLs', () => {
+            expect(resolveServerUrl('http://localhost:3032', DEFAULT_API_URL)).toBe(DEFAULT_API_URL)
+            expect(resolveServerUrl('http://127.0.0.1:9000', DEFAULT_WEBSLICER_URL)).toBe(DEFAULT_WEBSLICER_URL)
+            expect(resolveServerUrl('http://[::1]:9000', DEFAULT_WEBSLICER_URL)).toBe(DEFAULT_WEBSLICER_URL)
+            expect(resolveServerUrl('http://0.0.0.0:31337', DEFAULT_API_URL)).toBe(DEFAULT_API_URL)
+        })
+
+        it('should keep production URLs', () => {
+            expect(resolveServerUrl('https://slicer.arcode.online', DEFAULT_API_URL)).toBe('https://slicer.arcode.online')
+            expect(resolveServerUrl('https://webslicer.arcode.online', DEFAULT_WEBSLICER_URL)).toBe('https://webslicer.arcode.online')
+        })
+
+        it('should return the fallback when no URL is provided', () => {
+            expect(resolveServerUrl('', DEFAULT_API_URL)).toBe(DEFAULT_API_URL)
+            expect(resolveServerUrl(undefined, DEFAULT_API_URL)).toBe(DEFAULT_API_URL)
+        })
+
+        it('should allow loopback URLs when WEBSLICER_ALLOW_LOCAL is true', () => {
+            process.env.WEBSLICER_ALLOW_LOCAL = 'true'
+            expect(resolveServerUrl('http://localhost:3032', DEFAULT_API_URL)).toBe('http://localhost:3032')
+        })
+    })
+
+    describe('production defaults', () => {
+        it('should point to the production servers', () => {
+            expect(DEFAULT_API_URL).toBe('https://slicer.arcode.online')
+            expect(DEFAULT_WEBSLICER_URL).toBe('https://webslicer.arcode.online')
+        })
+
+        it('should expose env aware defaults', () => {
+            expect(getDefaultApiUrl()).toBe(DEFAULT_API_URL)
+            expect(getDefaultWebslicerUrl()).toBe(DEFAULT_WEBSLICER_URL)
+        })
+    })
+
+    describe('applyRuntimeAgentCredentials', () => {
+        const originalHost = API_CONFIG.HOST
+        const originalWebslicerUrl = API_CONFIG.WEBSLICER_URL
+
+        afterEach(() => {
+            API_CONFIG.HOST = originalHost
+            API_CONFIG.WEBSLICER_URL = originalWebslicerUrl
+        })
+
+        it('should not apply loopback URLs', () => {
+            applyRuntimeAgentCredentials({
+                apiUrl: 'http://localhost:3032',
+                webslicerUrl: 'http://localhost:9000',
+                agentKey: 'test-key',
+            })
+            expect(API_CONFIG.HOST).toBe(DEFAULT_API_URL)
+            expect(API_CONFIG.WEBSLICER_URL).toBe(DEFAULT_WEBSLICER_URL)
+        })
+
+        it('should apply production URLs', () => {
+            applyRuntimeAgentCredentials({
+                apiUrl: 'https://slicer.arcode.online',
+                webslicerUrl: 'https://webslicer.arcode.online',
+                agentKey: 'test-key',
+            })
+            expect(API_CONFIG.HOST).toBe('https://slicer.arcode.online')
+            expect(API_CONFIG.WEBSLICER_URL).toBe('https://webslicer.arcode.online')
+        })
+    })
+
+    describe('AGENT_VERSION', () => {
+        it('should be read from package.json', () => {
+            expect(AGENT_VERSION).toBe(packageJson.version)
         })
     })
 })

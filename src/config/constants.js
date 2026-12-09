@@ -2,14 +2,118 @@
  * Constantes e configuracoes do sistema
  */
 
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url))
+
+// Servidores de producao (usados quando nada mais esta configurado)
+export const DEFAULT_API_URL = 'https://slicer.arcode.online'
+export const DEFAULT_WEBSLICER_URL = 'https://webslicer.arcode.online'
+
+// Hosts que apontam para a propria maquina (loopback)
+const LOOPBACK_HOSTS = new Set([
+    'localhost',
+    '127.0.0.1',
+    '0.0.0.0',
+    '::1',
+    '::ffff:127.0.0.1',
+])
+
+/**
+ * Le a versao declarada no package.json do pacote
+ * @returns {string}
+ */
+function readPackageVersion() {
+    try {
+        const raw = readFileSync(path.join(CURRENT_DIR, '..', '..', 'package.json'), 'utf8')
+        return JSON.parse(raw)?.version || '0.0.0'
+    } catch {
+        return '0.0.0'
+    }
+}
+
+/**
+ * Extrai o host de uma URL (aceita URLs sem esquema, como 'localhost:3032')
+ * @param {string} url
+ * @returns {string}
+ */
+function extractHost(url) {
+    const raw = String(url || '').trim()
+    if (!raw) return ''
+    try {
+        const parsed = new URL(raw)
+        if (parsed.hostname) return parsed.hostname
+    } catch {
+        // URL sem esquema valido: extracao manual abaixo
+    }
+    const withoutScheme = raw.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+    const authority = (withoutScheme.split('@').pop() || '').split(/[/?#]/)[0]
+    if (authority.startsWith('[')) {
+        const end = authority.indexOf(']')
+        return end > 0 ? authority.slice(0, end + 1) : authority
+    }
+    return authority.split(':')[0]
+}
+
+/**
+ * Verifica se a URL aponta para a propria maquina (loopback)
+ * @param {string} url
+ * @returns {boolean}
+ */
+export function isLoopbackUrl(url) {
+    const host = extractHost(url).toLowerCase().replace(/^\[|\]$/g, '')
+    if (!host) return false
+    if (LOOPBACK_HOSTS.has(host)) return true
+    // Faixa completa 127.0.0.0/8
+    return /^127(?:\.\d{1,3}){3}$/.test(host)
+}
+
+/**
+ * Resolve a URL de servidor recusando enderecos de loopback.
+ * URLs de loopback (localhost, 127.0.0.1, [::1], 0.0.0.0) sao substituidas
+ * pelo fallback de producao, a menos que WEBSLICER_ALLOW_LOCAL=true.
+ * @param {string} candidate - URL candidata (env, config salva ou corpo da requisicao)
+ * @param {string} fallback - URL de producao usada quando a candidata for loopback
+ * @returns {string}
+ */
+export function resolveServerUrl(candidate, fallback) {
+    const safeFallback = String(fallback || '').trim()
+    const value = String(candidate || '').trim()
+    if (!value) return safeFallback
+    if (process.env.WEBSLICER_ALLOW_LOCAL === 'true') return value
+    if (isLoopbackUrl(value)) return safeFallback
+    return value
+}
+
+/**
+ * URL efetiva da API (env > padrao de producao), protegida contra loopback
+ * @returns {string}
+ */
+export function getDefaultApiUrl() {
+    return resolveServerUrl(process.env.WEBSLICER_API_URL || process.env.ARCODE_API_URL, DEFAULT_API_URL)
+}
+
+/**
+ * URL efetiva do WebSlicer (env > padrao de producao), protegida contra loopback
+ * @returns {string}
+ */
+export function getDefaultWebslicerUrl() {
+    return resolveServerUrl(process.env.WEBSLICER_URL || process.env.ARCODE_WEBSLICER_URL, DEFAULT_WEBSLICER_URL)
+}
+
 const ENV_API_URL = process.env.WEBSLICER_API_URL || process.env.ARCODE_API_URL
 const ENV_WEBSLICER_URL = process.env.WEBSLICER_URL || process.env.ARCODE_WEBSLICER_URL
 const ENV_AGENT_KEY = process.env.WEBSLICER_AGENT_KEY || process.env.ARCODE_AGENT_KEY
 
+// Versao do agente (fonte unica: package.json)
+export const AGENT_VERSION = readPackageVersion()
+
 // Configuracoes de API remota
 export const API_CONFIG = {
-    HOST: ENV_API_URL || process.env.HOST || (ENV_AGENT_KEY ? 'https://slicer.arcode.online' : 'https://3d-api.arcode.online'),
-    WEBSLICER_URL: ENV_WEBSLICER_URL || ENV_API_URL || 'https://slicer.arcode.online',
+    HOST: resolveServerUrl(ENV_API_URL || process.env.HOST, ENV_AGENT_KEY ? DEFAULT_API_URL : 'https://3d-api.arcode.online'),
+    WEBSLICER_URL: resolveServerUrl(ENV_WEBSLICER_URL, DEFAULT_WEBSLICER_URL),
     USER: 'system@arcode.online',
     PASSWORD: process.env.PASSWORD || '',
     AGENT_KEY: ENV_AGENT_KEY || '',
@@ -18,8 +122,8 @@ export const API_CONFIG = {
 }
 
 export function applyRuntimeAgentCredentials({ apiUrl, webslicerUrl, agentKey }) {
-    if (apiUrl) API_CONFIG.HOST = apiUrl
-    if (webslicerUrl) API_CONFIG.WEBSLICER_URL = webslicerUrl
+    if (apiUrl) API_CONFIG.HOST = resolveServerUrl(apiUrl, DEFAULT_API_URL)
+    if (webslicerUrl) API_CONFIG.WEBSLICER_URL = resolveServerUrl(webslicerUrl, DEFAULT_WEBSLICER_URL)
     API_CONFIG.AGENT_KEY = agentKey || ''
     API_CONFIG.LOCAL_ONLY = !API_CONFIG.AGENT_KEY && !API_CONFIG.PASSWORD
 }

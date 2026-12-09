@@ -3,6 +3,14 @@ import os from 'node:os'
 import { spawn } from 'node:child_process'
 import axios from 'axios'
 import { writeAgentConfig } from './agent-config.js'
+import {
+    AGENT_VERSION,
+    DEFAULT_API_URL,
+    DEFAULT_WEBSLICER_URL,
+    getDefaultApiUrl,
+    getDefaultWebslicerUrl,
+    resolveServerUrl,
+} from '../config/constants.js'
 
 const SESSION_TTL_MS = 10 * 60 * 1000
 const pendingSessions = new Map()
@@ -18,8 +26,8 @@ function cleanupExpiredSessions() {
 
 export function createOAuthSession({
     port = 31337,
-    apiUrl = process.env.WEBSLICER_API_URL || process.env.ARCODE_API_URL || 'https://slicer.arcode.online',
-    webslicerUrl = process.env.WEBSLICER_URL || process.env.ARCODE_WEBSLICER_URL || 'https://slicer.arcode.online',
+    apiUrl = getDefaultApiUrl(),
+    webslicerUrl = getDefaultWebslicerUrl(),
     agentName = os.hostname() || 'WebSlicer Agent',
 } = {}) {
     cleanupExpiredSessions()
@@ -28,8 +36,9 @@ export function createOAuthSession({
     const codeVerifier = crypto.randomBytes(32).toString('base64url')
     const codeChallenge = crypto.createHash('sha256').update(codeVerifier, 'ascii').digest('base64url')
 
-    const cleanApiUrl = String(apiUrl).replace(/\/+$/, '')
-    const cleanWebUrl = String(webslicerUrl).replace(/\/+$/, '')
+    // URLs de loopback sao descartadas: o agente conversa sempre com producao
+    const cleanApiUrl = resolveServerUrl(apiUrl, DEFAULT_API_URL).replace(/\/+$/, '')
+    const cleanWebUrl = resolveServerUrl(webslicerUrl, DEFAULT_WEBSLICER_URL).replace(/\/+$/, '')
 
     pendingSessions.set(state, {
         codeVerifier,
@@ -104,7 +113,7 @@ export async function handleOAuthCallback({ code, state, port, onAuthorized }) {
             code: String(code),
             code_verifier: session.codeVerifier,
             local_url: `http://127.0.0.1:${effectivePort}`,
-            agent_version: '2.0.0',
+            agent_version: AGENT_VERSION,
         },
         { timeout: 15000 }
     )

@@ -5,7 +5,7 @@
  */
 
 import { io } from 'socket.io-client'
-import { API_CONFIG } from '../config/constants.js'
+import { AGENT_VERSION, API_CONFIG } from '../config/constants.js'
 import { isAgentMode, remoteApi } from './remote-api.js'
 
 let socket = null
@@ -69,7 +69,7 @@ export async function initializeSocket(token, agentMeta = {}) {
                 await remoteApi('PATCH', `printer-agents/${agentId}`, null, {
                     is_online: true,
                     local_url: agentMeta.localUrl || null,
-                    agent_version: agentMeta.version || '2.0.0',
+                    agent_version: agentMeta.version || AGENT_VERSION,
                     last_seen_at: new Date().toISOString(),
                 }).catch((err) => {
                     console.warn('[Socket] Could not update agent metadata:', err.message)

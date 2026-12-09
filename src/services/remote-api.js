@@ -4,7 +4,14 @@
  */
 
 import axios from 'axios'
-import { API_CONFIG, TIMEOUTS, applyRuntimeAgentCredentials } from '../config/constants.js'
+import {
+    API_CONFIG,
+    DEFAULT_API_URL,
+    DEFAULT_WEBSLICER_URL,
+    TIMEOUTS,
+    applyRuntimeAgentCredentials,
+    resolveServerUrl,
+} from '../config/constants.js'
 import { readAgentConfig } from './agent-config.js'
 
 let remoteToken = ''
@@ -181,8 +188,14 @@ export async function loadConfiguration() {
         const saved = readAgentConfig()
         if (saved?.agentKey) {
             applyRuntimeAgentCredentials({
-                apiUrl: process.env.WEBSLICER_API_URL || process.env.ARCODE_API_URL || saved.apiUrl || 'https://slicer.arcode.online',
-                webslicerUrl: process.env.WEBSLICER_URL || process.env.ARCODE_WEBSLICER_URL || saved.webslicerUrl || 'https://slicer.arcode.online',
+                apiUrl: resolveServerUrl(
+                    process.env.WEBSLICER_API_URL || process.env.ARCODE_API_URL || saved.apiUrl,
+                    DEFAULT_API_URL
+                ),
+                webslicerUrl: resolveServerUrl(
+                    process.env.WEBSLICER_URL || process.env.ARCODE_WEBSLICER_URL || saved.webslicerUrl,
+                    DEFAULT_WEBSLICER_URL
+                ),
                 agentKey: saved.agentKey,
             })
             resetRemoteToken(saved.agentKey)

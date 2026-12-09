@@ -4,7 +4,14 @@
  */
 
 import os from 'node:os'
-import { API_CONFIG, applyRuntimeAgentCredentials } from './config/constants.js'
+import {
+    AGENT_VERSION,
+    API_CONFIG,
+    DEFAULT_API_URL,
+    DEFAULT_WEBSLICER_URL,
+    applyRuntimeAgentCredentials,
+    resolveServerUrl,
+} from './config/constants.js'
 import { loadConfiguration, fetchPrintersData, resetRemoteToken } from './services/remote-api.js'
 import {
     getPrinters,
@@ -96,7 +103,7 @@ async function connectRemoteSession(config) {
         await initializeSocket(config.token, {
             agentId: config.agent?.id,
             localUrl: `http://127.0.0.1:${config.port}`,
-            version: '2.0.0',
+            version: AGENT_VERSION,
         })
         console.log('> Socket.io connection established')
     } catch (error) {
@@ -149,8 +156,14 @@ async function main() {
         const saved = readAgentConfig()
         const session = startBrowserOAuthLogin({
             port: config.port,
-            apiUrl: process.env.WEBSLICER_API_URL || process.env.ARCODE_API_URL || saved?.apiUrl || API_CONFIG.HOST,
-            webslicerUrl: process.env.WEBSLICER_URL || process.env.ARCODE_WEBSLICER_URL || saved?.webslicerUrl || API_CONFIG.WEBSLICER_URL,
+            apiUrl: resolveServerUrl(
+                process.env.WEBSLICER_API_URL || process.env.ARCODE_API_URL || saved?.apiUrl || API_CONFIG.HOST,
+                DEFAULT_API_URL
+            ),
+            webslicerUrl: resolveServerUrl(
+                process.env.WEBSLICER_URL || process.env.ARCODE_WEBSLICER_URL || saved?.webslicerUrl || API_CONFIG.WEBSLICER_URL,
+                DEFAULT_WEBSLICER_URL
+            ),
             agentName: saved?.agentName || os.hostname(),
         })
         console.log(`> OAuth login URL: ${session.authorizeUrl}`)
@@ -170,7 +183,10 @@ async function main() {
         },
         onOpenWeb: () => {
             const saved = readAgentConfig()
-            const webBase = (process.env.WEBSLICER_URL || process.env.ARCODE_WEBSLICER_URL || saved?.webslicerUrl || API_CONFIG.WEBSLICER_URL).replace(/\/+$/, '')
+            const webBase = resolveServerUrl(
+                process.env.WEBSLICER_URL || process.env.ARCODE_WEBSLICER_URL || saved?.webslicerUrl || API_CONFIG.WEBSLICER_URL,
+                DEFAULT_WEBSLICER_URL
+            ).replace(/\/+$/, '')
             openBrowserUrl(`${webBase}/printers`)
         },
         onOpenMonitor: () => {
